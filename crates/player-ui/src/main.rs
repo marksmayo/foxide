@@ -149,7 +149,6 @@ fn dispatch(
         Action::SetAudioPassthrough(enabled) => Some(*enabled),
         _ => None,
     };
-    let mut passthrough_commands_accepted = passthrough_request.is_some();
     let mut state = state.borrow_mut();
     let effects = state.dispatch(action);
     if queue_changed {
@@ -169,6 +168,34 @@ fn dispatch(
                 .get(state.selected)
                 .is_some_and(|path| path.is_file() && supported_cast_extension(path)),
     );
+    if let Some(enabled) = passthrough_request {
+        let Some(requested_commands) = audio_passthrough_commands_from_effects(&effects) else {
+            return;
+        };
+
+        let previous = state.audio_passthrough;
+        let rollback_effects = state.dispatch(Action::SetAudioPassthrough(previous));
+        let Some(rollback_commands) = audio_passthrough_commands_from_effects(&rollback_effects)
+        else {
+            return;
+        };
+        let result = match engine {
+            Some(engine) => {
+                execute_commands_with_rollback(&requested_commands, &rollback_commands, |args| {
+                    engine.command(args)
+                })
+            }
+            None => Err("Playback engine unavailable — see setup instructions".into()),
+        };
+        match result {
+            Ok(()) => {
+                state.confirm_audio_passthrough(enabled);
+                ui.set_audio_passthrough(enabled);
+            }
+            Err(error) => ui.set_status(error.into()),
+        }
+        return;
+    }
     for effect in effects {
         let args: Vec<String> = match effect {
             Effect::Engine(command) => command,
@@ -214,24 +241,57 @@ fn dispatch(
         match engine {
             Some(engine) => {
                 if let Err(error) = engine.command(args) {
-                    if passthrough_request.is_some() {
-                        passthrough_commands_accepted = false;
-                    }
                     ui.set_status(error.into());
                 }
             }
             None => {
-                if passthrough_request.is_some() {
-                    passthrough_commands_accepted = false;
-                }
                 ui.set_status("Playback engine unavailable — see setup instructions".into());
             }
         }
     }
-    if let Some(enabled) = passthrough_request.filter(|_| passthrough_commands_accepted) {
-        state.confirm_audio_passthrough(enabled);
-        ui.set_audio_passthrough(enabled);
+}
+
+fn audio_passthrough_commands_from_effects(effects: &[Effect]) -> Option<Vec<Vec<String>>> {
+    let commands = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Engine(command) => Some(command.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    (commands.len() == 2).then_some(commands)
+}
+
+fn execute_commands_with_rollback(
+    requested: &[Vec<String>],
+    rollback: &[Vec<String>],
+    mut execute: impl FnMut(Vec<String>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut accepted = 0;
+    for command in requested {
+        if let Err(error) = execute(command.clone()) {
+            if accepted == 0 {
+                return Err(error);
+            }
+
+            let mut rollback_error = None;
+            for command in rollback {
+                if let Err(error) = execute(command.clone())
+                    && rollback_error.is_none()
+                {
+                    rollback_error = Some(error);
+                }
+            }
+            return match rollback_error {
+                Some(rollback_error) => Err(format!(
+                    "{error}; failed to restore the previous audio passthrough settings: {rollback_error}"
+                )),
+                None => Err(error),
+            };
+        }
+        accepted += 1;
     }
+    Ok(())
 }
 
 fn open_dialog(weak: slint::Weak<PlayerWindow>, subtitle: bool) {

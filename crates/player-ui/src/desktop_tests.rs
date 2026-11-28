@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+fn audio_passthrough_rolls_back_when_a_later_engine_command_fails() {
+    let requested = vec![
+        vec!["set".into(), "audio-spdif".into(), "ac3,eac3,dts".into()],
+        vec!["set".into(), "audio-exclusive".into(), "yes".into()],
+    ];
+    let previous = vec![
+        vec!["set".into(), "audio-spdif".into(), "no".into()],
+        vec!["set".into(), "audio-exclusive".into(), "no".into()],
+    ];
+    let mut sent = Vec::new();
+
+    let result = execute_commands_with_rollback(&requested, &previous, |command| {
+        sent.push(command);
+        if sent.len() == 2 {
+            Err("exclusive audio was rejected".into())
+        } else {
+            Ok(())
+        }
+    });
+
+    assert_eq!(result, Err("exclusive audio was rejected".into()));
+    assert_eq!(
+        sent,
+        [
+            requested[0].clone(),
+            requested[1].clone(),
+            previous[0].clone(),
+            previous[1].clone()
+        ]
+    );
+}
+
+#[test]
+fn audio_passthrough_is_not_confirmed_without_engine_commands() {
+    assert_eq!(audio_passthrough_commands_from_effects(&[]), None);
+
+    let effects = [
+        Effect::Engine(vec!["set".into(), "audio-spdif".into(), "no".into()]),
+        Effect::Engine(vec!["set".into(), "audio-exclusive".into(), "no".into()]),
+    ];
+    assert_eq!(
+        audio_passthrough_commands_from_effects(&effects),
+        Some(vec![
+            vec!["set".into(), "audio-spdif".into(), "no".into()],
+            vec!["set".into(), "audio-exclusive".into(), "no".into()],
+        ])
+    );
+}
+
+#[test]
 fn benchmark_startup_is_explicit_and_preserves_speed_and_pause() {
     let args = Args::try_parse_from([
         "foxide-desktop",
