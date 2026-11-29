@@ -43,6 +43,81 @@ fn audio_visualization_refresh_only_runs_for_media_or_track_changes() {
 }
 
 #[test]
+fn subtitle_track_changes_do_not_refresh_the_audio_visualization() {
+    let audio_track = player_render::Track {
+        id: 1,
+        label: "Audio".into(),
+        kind: "audio".into(),
+        selected: true,
+    };
+    let current = Snapshot {
+        path: "song.flac".into(),
+        tracks: vec![
+            audio_track,
+            player_render::Track {
+                id: 2,
+                label: "Subtitles".into(),
+                kind: "subtitle".into(),
+                selected: false,
+            },
+        ]
+        .into(),
+        loaded: true,
+        ..Snapshot::default()
+    };
+    let subtitles_selected = Snapshot {
+        tracks: vec![
+            current.tracks[0].clone(),
+            player_render::Track {
+                selected: true,
+                ..current.tracks[1].clone()
+            },
+        ]
+        .into(),
+        ..current.clone()
+    };
+
+    assert!(!audio_visualization_source_changed(
+        &current,
+        &subtitles_selected
+    ));
+}
+
+#[test]
+fn selected_video_track_changes_refresh_the_audio_visualization() {
+    let audio_track = player_render::Track {
+        id: 1,
+        label: "Audio".into(),
+        kind: "audio".into(),
+        selected: true,
+    };
+    let current = Snapshot {
+        path: "movie.mkv".into(),
+        tracks: vec![audio_track, player_render::Track {
+            id: 3,
+            label: "Video".into(),
+            kind: "video".into(),
+            selected: false,
+        }].into(),
+        loaded: true,
+        ..Snapshot::default()
+    };
+    let video_selected = Snapshot {
+        tracks: vec![
+            current.tracks[0].clone(),
+            player_render::Track {
+                selected: true,
+                ..current.tracks[1].clone()
+            },
+        ]
+        .into(),
+        ..current.clone()
+    };
+
+    assert!(audio_visualization_source_changed(&current, &video_selected));
+}
+
+#[test]
 fn benchmark_startup_is_explicit_and_preserves_speed_and_pause() {
     let args = Args::try_parse_from([
         "foxide-desktop",
