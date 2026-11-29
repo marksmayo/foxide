@@ -101,6 +101,21 @@ fn has_iso9660_descriptor_set(file: &mut std::fs::File) -> bool {
     false
 }
 
+fn udf_descriptor_crc(bytes: &[u8]) -> u16 {
+    let mut crc = 0_u16;
+    for byte in bytes {
+        crc ^= u16::from(*byte) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
 fn has_udf_anchor_descriptor(file: &mut std::fs::File) -> bool {
     use std::io::{Read, Seek, SeekFrom};
 
@@ -142,21 +157,8 @@ fn has_udf_anchor_descriptor(file: &mut std::fs::File) -> bool {
         if expected_crc != 0 {
             return false;
         }
-    } else {
-        let mut crc = 0_u16;
-        for byte in &anchor[16..16 + descriptor_crc_len] {
-            crc ^= u16::from(*byte) << 8;
-            for _ in 0..8 {
-                crc = if crc & 0x8000 != 0 {
-                    (crc << 1) ^ 0x1021
-                } else {
-                    crc << 1
-                };
-            }
-        }
-        if crc != expected_crc {
-            return false;
-        }
+    } else if udf_descriptor_crc(&anchor[16..16 + descriptor_crc_len]) != expected_crc {
+        return false;
     }
 
     // ECMA-167 10.2 defines two extent descriptors after the tag. The main
@@ -493,7 +495,7 @@ impl UiState {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, DiscKind, DiscNavigationAction, Effect, UiState};
+    use super::{Action, DiscKind, DiscNavigationAction, Effect, UiState, udf_descriptor_crc};
     use std::path::PathBuf;
 
     #[test]
@@ -663,10 +665,12 @@ mod tests {
         let mut anchor = [0_u8; 512];
         anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
         anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
-        anchor[10..12].copy_from_slice(&1_u16.to_le_bytes());
+        anchor[10..12].copy_from_slice(&496_u16.to_le_bytes());
         anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
         anchor[16..20].copy_from_slice(&2_048_u32.to_le_bytes());
         anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
+        let anchor_crc = udf_descriptor_crc(&anchor[16..]);
+        anchor[8..10].copy_from_slice(&anchor_crc.to_le_bytes());
         anchor[4] = anchor[..16]
             .iter()
             .enumerate()
@@ -760,11 +764,12 @@ mod tests {
         let mut anchor = [0_u8; 512];
         anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
         anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
-        anchor[8..10].copy_from_slice(&1_u16.to_le_bytes());
-        anchor[10..12].copy_from_slice(&1_u16.to_le_bytes());
+        anchor[10..12].copy_from_slice(&496_u16.to_le_bytes());
         anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
         anchor[16..20].copy_from_slice(&2_048_u32.to_le_bytes());
         anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
+        let invalid_crc = udf_descriptor_crc(&anchor[16..]) ^ 1;
+        anchor[8..10].copy_from_slice(&invalid_crc.to_le_bytes());
         anchor[4] = anchor[..16]
             .iter()
             .enumerate()
@@ -776,6 +781,11 @@ mod tests {
         assert!(DiscKind::BluRay.validate_source(&path).is_err());
 
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn udf_descriptor_crc_matches_the_ecma_167_reference_vector() {
+        assert_eq!(udf_descriptor_crc(&[0x70, 0x6a, 0x77]), 0x3299);
     }
 
     #[test]
