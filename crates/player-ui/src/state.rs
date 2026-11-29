@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+pub const HD_AUDIO_PASSTHROUGH_CODECS: &str = "ac3,eac3,dts,dts-hd,truehd";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Open(Vec<PathBuf>),
@@ -224,7 +226,7 @@ impl UiState {
                         "set".into(),
                         "audio-spdif".into(),
                         if enabled {
-                            "ac3,eac3,dts,dts-hd,truehd".into()
+                            HD_AUDIO_PASSTHROUGH_CODECS.into()
                         } else {
                             "no".into()
                         },
@@ -258,8 +260,11 @@ impl UiState {
         }
     }
 
-    pub fn confirm_audio_passthrough(&mut self, enabled: bool) {
+    pub fn sync_audio_passthrough(&mut self, audio_spdif: &str, audio_exclusive: &str) -> bool {
+        let enabled = audio_spdif == HD_AUDIO_PASSTHROUGH_CODECS && audio_exclusive == "yes";
+        let changed = self.audio_passthrough != enabled;
         self.audio_passthrough = enabled;
+        changed
     }
 
     fn select(&mut self, index: usize) -> Vec<Effect> {
@@ -296,11 +301,33 @@ mod tests {
             !state.audio_passthrough,
             "the menu reflects engine-accepted state, not the requested action"
         );
-        state.confirm_audio_passthrough(true);
+        assert!(state.sync_audio_passthrough("ac3,eac3,dts,dts-hd,truehd", "yes"));
         assert!(state.audio_passthrough);
         assert_eq!(state.dispatch(Action::SetAudioPassthrough(false)), disabled);
         assert!(state.audio_passthrough);
-        state.confirm_audio_passthrough(false);
+        assert!(state.sync_audio_passthrough("no", "no"));
+        assert!(!state.audio_passthrough);
+    }
+
+    #[test]
+    fn passthrough_menu_state_waits_for_both_native_settings() {
+        let mut state = UiState::default();
+        state.confirm_loaded(30.0);
+        assert!(!state.audio_passthrough);
+
+        state.dispatch(Action::SetAudioPassthrough(true));
+        assert!(
+            !state.audio_passthrough,
+            "queuing a request must not check the menu before native settings change"
+        );
+        assert!(!state.sync_audio_passthrough("ac3,eac3,dts,dts-hd,truehd", "no"));
+        assert!(!state.audio_passthrough);
+        assert!(state.sync_audio_passthrough("ac3,eac3,dts,dts-hd,truehd", "yes"));
+        assert!(state.audio_passthrough);
+
+        state.dispatch(Action::SetAudioPassthrough(false));
+        assert!(state.audio_passthrough);
+        assert!(state.sync_audio_passthrough("no", "yes"));
         assert!(!state.audio_passthrough);
     }
 

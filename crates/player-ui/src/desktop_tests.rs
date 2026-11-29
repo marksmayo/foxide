@@ -264,7 +264,14 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     ui.set_panel("".into());
     let state = Rc::new(RefCell::new(UiState::default()));
     install_controls(&ui, &state, &None);
+    state.borrow_mut().confirm_loaded(60.0);
     ui.set_loaded(true);
+    ui.invoke_action("audio-passthrough".into(), 1.0);
+    assert!(
+        !ui.get_audio_passthrough(),
+        "the menu must wait for native settings instead of accepting a queued request"
+    );
+    assert!(!state.borrow().audio_passthrough);
     ui.set_has_video(true);
     ui.invoke_action("picture-in-picture".into(), 0.0);
     assert!(ui.get_picture_in_picture());
@@ -825,6 +832,16 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     assert!(
         !ui.get_has_video(),
         "Audio-only playback must not enable frame/video controls"
+    );
+    snapshot.audio_spdif = "ac3,eac3,dts,dts-hd,truehd".into();
+    snapshot.audio_exclusive = "yes".into();
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert!(ui.get_audio_passthrough());
+    snapshot.audio_exclusive = "no".into();
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert!(
+        !ui.get_audio_passthrough(),
+        "passthrough requires both native settings to remain enabled"
     );
     snapshot.command_error = "Unsupported optional renderer control".into();
     refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);

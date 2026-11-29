@@ -168,7 +168,7 @@ fn dispatch(
                 .get(state.selected)
                 .is_some_and(|path| path.is_file() && supported_cast_extension(path)),
     );
-    if let Some(enabled) = passthrough_request {
+    if passthrough_request.is_some() {
         let Some(requested_commands) = audio_passthrough_commands_from_effects(&effects) else {
             return;
         };
@@ -187,12 +187,8 @@ fn dispatch(
             }
             None => Err("Playback engine unavailable — see setup instructions".into()),
         };
-        match result {
-            Ok(()) => {
-                state.confirm_audio_passthrough(enabled);
-                ui.set_audio_passthrough(enabled);
-            }
-            Err(error) => ui.set_status(error.into()),
+        if let Err(error) = result {
+            ui.set_status(error.into());
         }
         return;
     }
@@ -327,6 +323,19 @@ fn open_dialog(weak: slint::Weak<PlayerWindow>, subtitle: bool) {
     });
 }
 
+fn sync_audio_passthrough_from_snapshot(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    snapshot: &Snapshot,
+) {
+    let changed = state
+        .borrow_mut()
+        .sync_audio_passthrough(&snapshot.audio_spdif, &snapshot.audio_exclusive);
+    if changed {
+        ui.set_audio_passthrough(state.borrow().audio_passthrough);
+    }
+}
+
 fn refresh(
     ui: &PlayerWindow,
     state: &Rc<RefCell<UiState>>,
@@ -334,6 +343,7 @@ fn refresh(
     snapshot: &Snapshot,
     previous: &mut Snapshot,
 ) {
+    sync_audio_passthrough_from_snapshot(ui, state, snapshot);
     if snapshot == previous {
         return;
     }
