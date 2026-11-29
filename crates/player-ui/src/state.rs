@@ -67,6 +67,40 @@ pub enum DiscNavigationAction {
     Previous,
 }
 
+fn has_iso9660_descriptor_set(file: &mut std::fs::File) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const SECTOR_SIZE: u64 = 2_048;
+    const FIRST_DESCRIPTOR_SECTOR: u64 = 16;
+    // Bound metadata-only probing while allowing descriptor sets with boot and
+    // supplementary descriptors before the required terminator.
+    const MAX_DESCRIPTORS: u64 = 256;
+
+    let mut has_primary = false;
+    for index in 0..MAX_DESCRIPTORS {
+        let mut descriptor = [0_u8; SECTOR_SIZE as usize];
+        if file
+            .seek(SeekFrom::Start(
+                (FIRST_DESCRIPTOR_SECTOR + index) * SECTOR_SIZE,
+            ))
+            .and_then(|_| file.read_exact(&mut descriptor))
+            .is_err()
+            || descriptor[1..6] != *b"CD001"
+            || descriptor[6] != 1
+        {
+            return false;
+        }
+
+        match descriptor[0] {
+            1 if !has_primary => has_primary = true,
+            1 => return false,
+            255 => return has_primary,
+            _ => {}
+        }
+    }
+    false
+}
+
 impl DiscNavigationAction {
     pub fn from_ui_action(name: &str) -> Option<Self> {
         Some(match name {
@@ -113,14 +147,7 @@ impl DiscKind {
 
         use std::io::{Read, Seek, SeekFrom};
         let mut file = std::fs::File::open(source).map_err(|_| "Could not read the disc image")?;
-        let mut iso9660 = [0_u8; 2_048];
-        let has_iso9660 = file
-            .seek(SeekFrom::Start(16 * 2_048))
-            .and_then(|_| file.read_exact(&mut iso9660))
-            .is_ok()
-            && iso9660[0] == 1
-            && iso9660[1..6] == *b"CD001"
-            && iso9660[6] == 1;
+        let has_iso9660 = has_iso9660_descriptor_set(&mut file);
 
         let mut udf_anchor = [0_u8; 16];
         let has_udf_anchor = file
@@ -556,9 +583,12 @@ mod tests {
 
         let iso9660 = root.join("dvd.ISO");
         let mut file = std::fs::File::create(&iso9660).unwrap();
-        file.set_len(16 * 2_048 + 2_048).unwrap();
+        file.set_len(18 * 2_048).unwrap();
         file.seek(SeekFrom::Start(16 * 2_048)).unwrap();
         file.write_all(&[1, b'C', b'D', b'0', b'0', b'1', 1])
+            .unwrap();
+        file.seek(SeekFrom::Start(17 * 2_048)).unwrap();
+        file.write_all(&[255, b'C', b'D', b'0', b'0', b'1', 1])
             .unwrap();
         assert!(DiscKind::Dvd.validate_source(&iso9660).is_ok());
 
@@ -598,6 +628,30 @@ mod tests {
         ));
         let mut file = std::fs::File::create(&path).unwrap();
         file.set_len(16 * 2_048 + 7).unwrap();
+        file.seek(SeekFrom::Start(16 * 2_048)).unwrap();
+        file.write_all(&[1, b'C', b'D', b'0', b'0', b'1', 1])
+            .unwrap();
+        drop(file);
+
+        assert!(DiscKind::Dvd.validate_source(&path).is_err());
+
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn disc_iso_validation_rejects_an_unterminated_iso9660_descriptor_set() {
+        use std::io::{Seek, SeekFrom, Write};
+
+        let path = std::env::temp_dir().join(format!(
+            "foxide-disc-unterminated-iso-{}-{}.iso",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.set_len(17 * 2_048).unwrap();
         file.seek(SeekFrom::Start(16 * 2_048)).unwrap();
         file.write_all(&[1, b'C', b'D', b'0', b'0', b'1', 1])
             .unwrap();

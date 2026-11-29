@@ -261,12 +261,15 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     assert!(ui.get_disc_playback());
     let dvd_iso = disc_root.join("dvd.iso");
     let mut image = std::fs::File::create(&dvd_iso).unwrap();
-    image.set_len(16 * 2_048 + 2_048).unwrap();
+    image.set_len(16 * 2_048 + 2 * 2_048).unwrap();
     image.seek(std::io::SeekFrom::Start(16 * 2_048)).unwrap();
     let mut descriptor = [0_u8; 2_048];
     descriptor[0] = 1;
     descriptor[1..6].copy_from_slice(b"CD001");
     descriptor[6] = 1;
+    image.write_all(&descriptor).unwrap();
+    image.seek(std::io::SeekFrom::Start(17 * 2_048)).unwrap();
+    descriptor[0] = 255;
     image.write_all(&descriptor).unwrap();
     ui.invoke_disc_picked(false, dvd_iso.to_string_lossy().into_owned().into());
     assert_eq!(state.borrow().playlist, vec![dvd_iso]);
