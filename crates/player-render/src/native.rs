@@ -935,6 +935,59 @@ mod snapshot_allocation_tests {
     }
 
     #[test]
+    #[ignore = "Native playlist acceptance; requires generated short audio fixtures and libmpv"]
+    #[cfg(feature = "system-media-integration")]
+    fn native_playlist_next_and_previous_select_adjacent_audio_tracks() {
+        use std::time::Instant;
+
+        let first = std::env::var("FOXIDE_GAPLESS_FIRST")
+            .expect("workflow must provide the first short audio fixture");
+        let second = std::env::var("FOXIDE_GAPLESS_SECOND")
+            .expect("workflow must provide the second short audio fixture");
+        let engine = Engine::new().expect("libmpv must be available");
+        for (name, value) in [("vo", "null"), ("ao", "null"), ("pause", "no")] {
+            engine
+                .command(vec!["set".into(), name.into(), value.into()])
+                .unwrap();
+        }
+        engine.ready.store(true, Ordering::Release);
+        engine
+            .command(vec!["loadfile".into(), first, "replace".into()])
+            .unwrap();
+        engine
+            .command(vec!["loadfile".into(), second, "append".into()])
+            .unwrap();
+
+        let wait_for_position = |position, action: &str| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline {
+                let snapshot = engine.snapshot().unwrap_or_default();
+                assert!(
+                    snapshot.error.is_empty(),
+                    "libmpv failed during {action}: {}",
+                    snapshot.error
+                );
+                if snapshot.loaded && snapshot.playlist_position == position {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            panic!("libmpv did not select playlist position {position} after {action}");
+        };
+
+        wait_for_position(0, "loading the first track");
+        engine
+            .command(vec!["set".into(), "playlist-pos".into(), "1".into()])
+            .unwrap();
+        wait_for_position(1, "Next selecting the second queue item");
+        engine
+            .command(vec!["set".into(), "playlist-pos".into(), "0".into()])
+            .unwrap();
+        wait_for_position(0, "Previous selecting the first queue item");
+        engine.command(vec!["stop".into()]).unwrap();
+    }
+
+    #[test]
     #[ignore = "Native gapless audio acceptance; requires generated WAV fixtures and libmpv"]
     #[cfg(feature = "system-media-integration")]
     fn native_playlist_pcm_capture_has_no_silence_at_track_boundary() {
