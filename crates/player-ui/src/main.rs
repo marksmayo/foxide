@@ -400,7 +400,25 @@ fn refresh(
 }
 
 fn audio_visualization_source_changed(previous: &Snapshot, current: &Snapshot) -> bool {
-    previous.path != current.path || previous.tracks != current.tracks
+    fn selected_audio_track_id(snapshot: &Snapshot) -> Option<u32> {
+        snapshot
+            .tracks
+            .iter()
+            .find(|track| track.kind == "audio" && track.selected)
+            .map(|track| track.id)
+            .filter(|id| *id > 0)
+    }
+
+    fn video_track_selected(snapshot: &Snapshot) -> bool {
+        snapshot
+            .tracks
+            .iter()
+            .any(|track| track.kind == "video" && track.selected)
+    }
+
+    previous.path != current.path
+        || selected_audio_track_id(previous) != selected_audio_track_id(current)
+        || video_track_selected(previous) != video_track_selected(current)
 }
 
 fn refresh_audio_visualization(
