@@ -118,7 +118,10 @@ fn selected_video_track_changes_refresh_the_audio_visualization() {
         ..current.clone()
     };
 
-    assert!(audio_visualization_source_changed(&current, &video_selected));
+    assert!(audio_visualization_source_changed(
+        &current,
+        &video_selected
+    ));
 }
 
 #[test]
