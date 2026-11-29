@@ -663,6 +663,7 @@ mod tests {
         let mut anchor = [0_u8; 512];
         anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
         anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        anchor[10..12].copy_from_slice(&1_u16.to_le_bytes());
         anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
         anchor[16..20].copy_from_slice(&2_048_u32.to_le_bytes());
         anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
@@ -733,6 +734,42 @@ mod tests {
         anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
         anchor[16..20].copy_from_slice(&2_048_u32.to_le_bytes());
         anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
+        file.write_all(&anchor).unwrap();
+        drop(file);
+
+        assert!(DiscKind::BluRay.validate_source(&path).is_err());
+
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn disc_iso_validation_rejects_a_udf_anchor_with_an_invalid_descriptor_crc() {
+        use std::io::{Seek, SeekFrom, Write};
+
+        let path = std::env::temp_dir().join(format!(
+            "foxide-disc-invalid-udf-crc-{}-{}.iso",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.set_len(258 * 2_048).unwrap();
+        file.seek(SeekFrom::Start(256 * 2_048)).unwrap();
+        let mut anchor = [0_u8; 512];
+        anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
+        anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        anchor[8..10].copy_from_slice(&1_u16.to_le_bytes());
+        anchor[10..12].copy_from_slice(&1_u16.to_le_bytes());
+        anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
+        anchor[16..20].copy_from_slice(&2_048_u32.to_le_bytes());
+        anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
+        anchor[4] = anchor[..16]
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 4)
+            .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
         file.write_all(&anchor).unwrap();
         drop(file);
 
