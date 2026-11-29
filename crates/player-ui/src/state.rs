@@ -76,6 +76,9 @@ fn has_iso9660_descriptor_set(file: &mut std::fs::File) -> bool {
     // supplementary descriptors before the required terminator.
     const MAX_DESCRIPTORS: u64 = 256;
 
+    let Ok(image_len) = file.metadata().map(|metadata| metadata.len()) else {
+        return false;
+    };
     let mut has_primary = false;
     for index in 0..MAX_DESCRIPTORS {
         let mut descriptor = [0_u8; SECTOR_SIZE as usize];
@@ -92,9 +95,28 @@ fn has_iso9660_descriptor_set(file: &mut std::fs::File) -> bool {
         }
 
         match descriptor[0] {
-            1 if !has_primary => has_primary = true,
+            1 if !has_primary => {
+                let volume_blocks = u32::from_le_bytes(descriptor[80..84].try_into().unwrap());
+                let volume_blocks_be = u32::from_be_bytes(descriptor[84..88].try_into().unwrap());
+                let logical_block_size =
+                    u16::from_le_bytes(descriptor[128..130].try_into().unwrap());
+                let logical_block_size_be =
+                    u16::from_be_bytes(descriptor[130..132].try_into().unwrap());
+                if descriptor[7] != 0
+                    || volume_blocks == 0
+                    || volume_blocks != volume_blocks_be
+                    || logical_block_size != logical_block_size_be
+                    || logical_block_size != SECTOR_SIZE as u16
+                    || u64::from(volume_blocks)
+                        .checked_mul(SECTOR_SIZE)
+                        .is_none_or(|volume_len| volume_len > image_len)
+                {
+                    return false;
+                }
+                has_primary = true;
+            }
             1 => return false,
-            255 => return has_primary,
+            255 => return has_primary && descriptor[7..].iter().all(|byte| *byte == 0),
             _ => {}
         }
     }
@@ -651,11 +673,21 @@ mod tests {
         let mut file = std::fs::File::create(&iso9660).unwrap();
         file.set_len(18 * 2_048).unwrap();
         file.seek(SeekFrom::Start(16 * 2_048)).unwrap();
-        file.write_all(&[1, b'C', b'D', b'0', b'0', b'1', 1])
-            .unwrap();
+        let mut primary = [0_u8; 2_048];
+        primary[0] = 1;
+        primary[1..6].copy_from_slice(b"CD001");
+        primary[6] = 1;
+        primary[80..84].copy_from_slice(&18_u32.to_le_bytes());
+        primary[84..88].copy_from_slice(&18_u32.to_be_bytes());
+        primary[128..130].copy_from_slice(&2_048_u16.to_le_bytes());
+        primary[130..132].copy_from_slice(&2_048_u16.to_be_bytes());
+        file.write_all(&primary).unwrap();
         file.seek(SeekFrom::Start(17 * 2_048)).unwrap();
-        file.write_all(&[255, b'C', b'D', b'0', b'0', b'1', 1])
-            .unwrap();
+        let mut terminator = [0_u8; 2_048];
+        terminator[0] = 255;
+        terminator[1..6].copy_from_slice(b"CD001");
+        terminator[6] = 1;
+        file.write_all(&terminator).unwrap();
         assert!(DiscKind::Dvd.validate_source(&iso9660).is_ok());
 
         let udf = root.join("bluray.iso");
@@ -689,6 +721,43 @@ mod tests {
         );
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn disc_iso_validation_rejects_an_invalid_primary_volume_block_size() {
+        use std::io::{Seek, SeekFrom, Write};
+
+        let path = std::env::temp_dir().join(format!(
+            "foxide-disc-invalid-iso-block-size-{}-{}.iso",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.set_len(18 * 2_048).unwrap();
+
+        let mut primary = [0_u8; 2_048];
+        primary[0] = 1;
+        primary[1..6].copy_from_slice(b"CD001");
+        primary[6] = 1;
+        primary[80..84].copy_from_slice(&18_u32.to_le_bytes());
+        primary[84..88].copy_from_slice(&18_u32.to_be_bytes());
+        primary[128..130].copy_from_slice(&1_024_u16.to_le_bytes());
+        primary[130..132].copy_from_slice(&1_024_u16.to_be_bytes());
+        file.seek(SeekFrom::Start(16 * 2_048)).unwrap();
+        file.write_all(&primary).unwrap();
+        let mut terminator = [0_u8; 2_048];
+        terminator[0] = 255;
+        terminator[1..6].copy_from_slice(b"CD001");
+        terminator[6] = 1;
+        file.write_all(&terminator).unwrap();
+        drop(file);
+
+        assert!(DiscKind::Dvd.validate_source(&path).is_err());
+
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
