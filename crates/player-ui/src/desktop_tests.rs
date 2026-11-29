@@ -93,12 +93,16 @@ fn selected_video_track_changes_refresh_the_audio_visualization() {
     };
     let current = Snapshot {
         path: "movie.mkv".into(),
-        tracks: vec![audio_track, player_render::Track {
-            id: 3,
-            label: "Video".into(),
-            kind: "video".into(),
-            selected: false,
-        }].into(),
+        tracks: vec![
+            audio_track,
+            player_render::Track {
+                id: 3,
+                label: "Video".into(),
+                kind: "video".into(),
+                selected: false,
+            },
+        ]
+        .into(),
         loaded: true,
         ..Snapshot::default()
     };
