@@ -61,6 +61,13 @@ impl AttachRetry {
     pub(super) fn finish(&mut self) {
         self.finished = true;
     }
+
+    pub(super) fn observe(&mut self, outcome: &AttachOutcome) {
+        match outcome {
+            AttachOutcome::Attached(_) | AttachOutcome::PermanentFailure(_) => self.finish(),
+            AttachOutcome::RetryableNotReady | AttachOutcome::RetryableFailure(_) => {}
+        }
+    }
 }
 
 fn drain_commands(receiver: &Receiver<MediaCommand>, mut apply: impl FnMut(Action)) {
@@ -245,7 +252,8 @@ fn platform_config(ui: &PlayerWindow) -> Result<Option<PlayerConfig>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AttachRetry, MediaCommand, TrackIdentity, command_for_event, drain_commands, playback_state,
+        AttachOutcome, AttachRetry, MediaCommand, TrackIdentity, command_for_event, drain_commands,
+        playback_state,
     };
     use player_render::Snapshot;
     use player_ui::{Action, UiState};
@@ -281,6 +289,33 @@ mod tests {
         assert!(!retry.due(start + Duration::from_millis(50)));
         assert!(!retry.due(start + Duration::from_millis(999)));
         assert!(retry.due(start + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn attach_outcomes_keep_transient_failures_retryable_and_stop_permanent_failures() {
+        let mut retry = AttachRetry::default();
+        let start = Instant::now();
+        assert!(retry.due(start));
+
+        let transient = match super::classify_attach_error(playwire::Error::Unavailable(
+            "session bus not ready".into(),
+        )) {
+            super::AttachFailure::Retryable(message) => AttachOutcome::RetryableFailure(message),
+            super::AttachFailure::Permanent(message) => {
+                panic!("temporary service failure was classified as permanent: {message}")
+            }
+        };
+        retry.observe(&transient);
+        assert!(retry.due(start + Duration::from_secs(1)));
+
+        let permanent = match super::classify_attach_error(playwire::Error::Unsupported) {
+            super::AttachFailure::Permanent(message) => AttachOutcome::PermanentFailure(message),
+            super::AttachFailure::Retryable(message) => {
+                panic!("unsupported platform was classified as retryable: {message}")
+            }
+        };
+        retry.observe(&permanent);
+        assert!(!retry.due(start + Duration::from_secs(60)));
     }
 
     #[test]

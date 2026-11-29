@@ -1505,31 +1505,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .due(std::time::Instant::now())
                     {
                         match system_media::attach(&ui, &controller, &media_engine) {
-                            Ok(system_media::AttachOutcome::Attached(session)) => {
-                                *session_for_refresh.borrow_mut() = Some(session);
-                                retry_for_refresh.borrow_mut().finish();
-                                error_for_refresh.borrow_mut().take();
-                            }
-                            Ok(system_media::AttachOutcome::RetryableNotReady) => {}
-                            Ok(system_media::AttachOutcome::RetryableFailure(error)) => {
-                                let mut last_error = error_for_refresh.borrow_mut();
-                                if last_error.as_deref() != Some(error.as_str()) {
-                                    ui.set_status(
-                                        format!("System media controls unavailable: {error}")
-                                            .into(),
-                                    );
-                                    *last_error = Some(error);
-                                }
-                            }
-                            Ok(system_media::AttachOutcome::PermanentFailure(error)) => {
-                                retry_for_refresh.borrow_mut().finish();
-                                let mut last_error = error_for_refresh.borrow_mut();
-                                if last_error.as_deref() != Some(error.as_str()) {
-                                    ui.set_status(
-                                        format!("System media controls unavailable: {error}")
-                                            .into(),
-                                    );
-                                    *last_error = Some(error);
+                            Ok(outcome) => {
+                                retry_for_refresh.borrow_mut().observe(&outcome);
+                                match outcome {
+                                    system_media::AttachOutcome::Attached(session) => {
+                                        *session_for_refresh.borrow_mut() = Some(session);
+                                        error_for_refresh.borrow_mut().take();
+                                    }
+                                    system_media::AttachOutcome::RetryableNotReady => {}
+                                    system_media::AttachOutcome::RetryableFailure(error)
+                                    | system_media::AttachOutcome::PermanentFailure(error) => {
+                                        let mut last_error = error_for_refresh.borrow_mut();
+                                        if last_error.as_deref() != Some(error.as_str()) {
+                                            ui.set_status(
+                                                format!(
+                                                    "System media controls unavailable: {error}"
+                                                )
+                                                .into(),
+                                            );
+                                            *last_error = Some(error);
+                                        }
+                                    }
                                 }
                             }
                             Err(error) => {
