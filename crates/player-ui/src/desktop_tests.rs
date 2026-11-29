@@ -313,7 +313,10 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
         .borrow()
         .as_ref()
         .unwrap()
-        .invoke_action("picture-in-picture".into(), 0.0);
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+            text: slint::platform::Key::Escape.into(),
+        });
     assert!(!ui.get_pip_active());
     assert!(
         pip_window
