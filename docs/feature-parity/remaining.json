@@ -13,8 +13,8 @@
       "id": "pip",
       "name": "Native picture in picture",
       "group": "Interface",
-      "stage": "queued",
-      "acceptance": "Native picture-in-picture needs OS-specific window lifecycle, focus and multi-display acceptance."
+      "stage": "in_progress",
+      "acceptance": "The desktop UI opens PiP in a separate always-on-top window while the main window remains at its original size. The PiP window mirrors video frames, title, playback status and pause state; pause routes to the main player, and Return/Escape closes the overlay while keeping playback in the main window. The local desktop UI regression exercises open, frame/state updates, pause, return and reopen behavior. The PiP module has 100% line coverage; default workspace coverage is 90.33%. A prior Windows owner smoke showed moving video in the main and PiP windows. Focus, multi-display placement and refreshed exact-head hosted checks remain pending, so this feature is not accepted and earns no medal."
     },
     {
       "id": "gapless",
