@@ -256,19 +256,23 @@ fn has_udf_anchor_descriptor(file: &mut std::fs::File) -> bool {
         return false;
     }
 
-    // ECMA-167 10.2 defines two extent descriptors after the tag. The main
+    // ECMA-167 3/10.2 defines two extent descriptors after the tag. The main
     // descriptor sequence must be complete, bounded, and wholly inside the image.
     if anchor[32..].iter().any(|byte| *byte != 0) {
         return false;
     }
-    let extent_len = u32::from_le_bytes(anchor[16..20].try_into().unwrap()) & 0x3fff_ffff;
+    let raw_extent_len = u32::from_le_bytes(anchor[16..20].try_into().unwrap());
+    if raw_extent_len >= (1 << 30) {
+        return false;
+    }
+    let extent_len = u64::from(raw_extent_len);
     let extent_location = u32::from_le_bytes(anchor[20..24].try_into().unwrap()) as u64;
     let extent_start = extent_location.saturating_mul(SECTOR_SIZE);
-    let Some(extent_end) = extent_start.checked_add(u64::from(extent_len)) else {
+    let Some(extent_end) = extent_start.checked_add(extent_len) else {
         return false;
     };
     extent_end <= image_len
-        && has_udf_volume_descriptor_sequence(file, extent_location as u32, extent_len)
+        && has_udf_volume_descriptor_sequence(file, extent_location as u32, raw_extent_len)
 }
 
 impl DiscNavigationAction {
@@ -1063,6 +1067,48 @@ mod tests {
         anchor[10..12].copy_from_slice(&496_u16.to_le_bytes());
         anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
         anchor[16..20].copy_from_slice(&(4 * 2_048_u32).to_le_bytes());
+        anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
+        let crc = udf_descriptor_crc(&anchor[16..]);
+        anchor[8..10].copy_from_slice(&crc.to_le_bytes());
+        anchor[4] = anchor[..16]
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 4)
+            .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
+        file.write_all(&anchor).unwrap();
+        file.seek(SeekFrom::Start(257 * 2_048)).unwrap();
+        for (identifier, location) in [(1, 257), (5, 258), (6, 259), (8, 260)] {
+            file.write_all(&udf_test_descriptor(identifier, location))
+                .unwrap();
+        }
+        drop(file);
+
+        assert!(DiscKind::BluRay.validate_source(&path).is_err());
+
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn disc_iso_validation_rejects_reserved_high_bits_in_udf_extent_length() {
+        use std::io::{Seek, SeekFrom, Write};
+
+        let path = std::env::temp_dir().join(format!(
+            "foxide-disc-udf-extent-reserved-bits-{}-{}.iso",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.set_len(273 * 2_048).unwrap();
+        file.seek(SeekFrom::Start(256 * 2_048)).unwrap();
+        let mut anchor = [0_u8; 512];
+        anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
+        anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        anchor[10..12].copy_from_slice(&496_u16.to_le_bytes());
+        anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
+        anchor[16..20].copy_from_slice(&((1_u32 << 30) | (16 * 2_048)).to_le_bytes());
         anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
         let crc = udf_descriptor_crc(&anchor[16..]);
         anchor[8..10].copy_from_slice(&crc.to_le_bytes());
