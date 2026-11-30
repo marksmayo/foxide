@@ -138,6 +138,78 @@ fn udf_descriptor_crc(bytes: &[u8]) -> u16 {
     crc
 }
 
+fn has_udf_volume_descriptor_sequence(
+    file: &mut std::fs::File,
+    extent_location: u32,
+    extent_len: u32,
+) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const SECTOR_SIZE: u64 = 2_048;
+    const MAX_DESCRIPTORS: u64 = 256;
+
+    let extent_len = u64::from(extent_len);
+    if extent_len % SECTOR_SIZE != 0 {
+        return false;
+    }
+    let descriptor_count = extent_len / SECTOR_SIZE;
+    if descriptor_count < 4 {
+        return false;
+    }
+    let descriptors_to_scan = descriptor_count.min(MAX_DESCRIPTORS);
+
+    let mut has_primary = false;
+    let mut has_partition = false;
+    let mut has_logical_volume = false;
+    for index in 0..descriptors_to_scan {
+        let sector = u64::from(extent_location) + index;
+        let mut descriptor = [0_u8; SECTOR_SIZE as usize];
+        if file
+            .seek(SeekFrom::Start(sector * SECTOR_SIZE))
+            .and_then(|_| file.read_exact(&mut descriptor))
+            .is_err()
+        {
+            return false;
+        }
+
+        let tag = &descriptor[..16];
+        let identifier = u16::from_le_bytes([tag[0], tag[1]]);
+        let version = u16::from_le_bytes([tag[2], tag[3]]);
+        let checksum = tag
+            .iter()
+            .enumerate()
+            .filter(|(offset, _)| *offset != 4)
+            .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
+        let crc_len = usize::from(u16::from_le_bytes([tag[10], tag[11]]));
+        let expected_crc = u16::from_le_bytes([tag[8], tag[9]]);
+        if !matches!(identifier, 1 | 3 | 4 | 5 | 6 | 7 | 8 | 9)
+            || !matches!(version, 2 | 3)
+            || tag[4] != checksum
+            || tag[5] != 0
+            || u64::from(u32::from_le_bytes(tag[12..16].try_into().unwrap())) != sector
+            || crc_len > descriptor.len() - 16
+            || (crc_len == 0 && expected_crc != 0)
+            || (crc_len > 0 && udf_descriptor_crc(&descriptor[16..16 + crc_len]) != expected_crc)
+        {
+            return false;
+        }
+
+        match identifier {
+            1 => has_primary = true,
+            5 => has_partition = true,
+            6 => has_logical_volume = true,
+            8 => {
+                return has_primary
+                    && has_partition
+                    && has_logical_volume
+                    && descriptor[16..].iter().all(|byte| *byte == 0);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn has_udf_anchor_descriptor(file: &mut std::fs::File) -> bool {
     use std::io::{Read, Seek, SeekFrom};
 
@@ -184,7 +256,7 @@ fn has_udf_anchor_descriptor(file: &mut std::fs::File) -> bool {
     }
 
     // ECMA-167 10.2 defines two extent descriptors after the tag. The main
-    // descriptor sequence must be non-empty and wholly inside the image.
+    // descriptor sequence must be complete, bounded, and wholly inside the image.
     if anchor[32..].iter().any(|byte| *byte != 0) {
         return false;
     }
@@ -194,7 +266,8 @@ fn has_udf_anchor_descriptor(file: &mut std::fs::File) -> bool {
     let Some(extent_end) = extent_start.checked_add(u64::from(extent_len)) else {
         return false;
     };
-    extent_len > 0 && extent_end <= image_len
+    extent_end <= image_len
+        && has_udf_volume_descriptor_sequence(file, extent_location as u32, extent_len)
 }
 
 impl DiscNavigationAction {
@@ -518,6 +591,25 @@ impl UiState {
 #[cfg(test)]
 mod tests {
     use super::{Action, DiscKind, DiscNavigationAction, Effect, UiState, udf_descriptor_crc};
+
+    fn udf_test_descriptor(identifier: u16, location: u32) -> [u8; 2_048] {
+        let mut descriptor = [0_u8; 2_048];
+        descriptor[0..2].copy_from_slice(&identifier.to_le_bytes());
+        descriptor[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        descriptor[12..16].copy_from_slice(&location.to_le_bytes());
+        if identifier != 8 {
+            descriptor[10..12].copy_from_slice(&2_u16.to_le_bytes());
+            descriptor[16..18].copy_from_slice(&identifier.to_le_bytes());
+            let crc = udf_descriptor_crc(&descriptor[16..18]);
+            descriptor[8..10].copy_from_slice(&crc.to_le_bytes());
+        }
+        descriptor[4] = descriptor[..16]
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 4)
+            .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
+        descriptor
+    }
     use std::path::PathBuf;
 
     #[test]
@@ -692,14 +784,14 @@ mod tests {
 
         let udf = root.join("bluray.iso");
         let mut file = std::fs::File::create(&udf).unwrap();
-        file.set_len(258 * 2_048).unwrap();
+        file.set_len(261 * 2_048).unwrap();
         file.seek(SeekFrom::Start(256 * 2_048)).unwrap();
         let mut anchor = [0_u8; 512];
         anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
         anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
         anchor[10..12].copy_from_slice(&496_u16.to_le_bytes());
         anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
-        anchor[16..20].copy_from_slice(&2_048_u32.to_le_bytes());
+        anchor[16..20].copy_from_slice(&(4 * 2_048_u32).to_le_bytes());
         anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
         let anchor_crc = udf_descriptor_crc(&anchor[16..]);
         anchor[8..10].copy_from_slice(&anchor_crc.to_le_bytes());
@@ -709,6 +801,11 @@ mod tests {
             .filter(|(index, _)| *index != 4)
             .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
         file.write_all(&anchor).unwrap();
+        file.seek(SeekFrom::Start(257 * 2_048)).unwrap();
+        for (identifier, location) in [(1, 257), (5, 258), (6, 259), (8, 260)] {
+            file.write_all(&udf_test_descriptor(identifier, location))
+                .unwrap();
+        }
         assert!(DiscKind::BluRay.validate_source(&udf).is_ok());
 
         let malformed = root.join("broken.iso");
@@ -828,14 +925,14 @@ mod tests {
                 .as_nanos()
         ));
         let mut file = std::fs::File::create(&path).unwrap();
-        file.set_len(258 * 2_048).unwrap();
+        file.set_len(260 * 2_048).unwrap();
         file.seek(SeekFrom::Start(256 * 2_048)).unwrap();
         let mut anchor = [0_u8; 512];
         anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
         anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
         anchor[10..12].copy_from_slice(&496_u16.to_le_bytes());
         anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
-        anchor[16..20].copy_from_slice(&2_048_u32.to_le_bytes());
+        anchor[16..20].copy_from_slice(&(3 * 2_048_u32).to_le_bytes());
         anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
         let invalid_crc = udf_descriptor_crc(&anchor[16..]) ^ 1;
         anchor[8..10].copy_from_slice(&invalid_crc.to_le_bytes());
@@ -845,9 +942,98 @@ mod tests {
             .filter(|(index, _)| *index != 4)
             .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
         file.write_all(&anchor).unwrap();
+        file.seek(SeekFrom::Start(257 * 2_048)).unwrap();
+        for (identifier, location) in [(1, 257), (5, 258), (6, 259)] {
+            file.write_all(&udf_test_descriptor(identifier, location))
+                .unwrap();
+        }
         drop(file);
 
         assert!(DiscKind::BluRay.validate_source(&path).is_err());
+
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn disc_iso_validation_rejects_a_udf_extent_without_a_terminating_sequence() {
+        use std::io::{Seek, SeekFrom, Write};
+
+        let path = std::env::temp_dir().join(format!(
+            "foxide-disc-udf-missing-terminator-{}-{}.iso",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.set_len(260 * 2_048).unwrap();
+        file.seek(SeekFrom::Start(256 * 2_048)).unwrap();
+        let mut anchor = [0_u8; 512];
+        anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
+        anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        anchor[10..12].copy_from_slice(&496_u16.to_le_bytes());
+        anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
+        anchor[16..20].copy_from_slice(&(3 * 2_048_u32).to_le_bytes());
+        anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
+        let crc = udf_descriptor_crc(&anchor[16..]);
+        anchor[8..10].copy_from_slice(&crc.to_le_bytes());
+        anchor[4] = anchor[..16]
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 4)
+            .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
+        file.write_all(&anchor).unwrap();
+        file.seek(SeekFrom::Start(257 * 2_048)).unwrap();
+        for (identifier, location) in [(1, 257), (5, 258), (6, 259)] {
+            file.write_all(&udf_test_descriptor(identifier, location))
+                .unwrap();
+        }
+        drop(file);
+
+        assert!(DiscKind::BluRay.validate_source(&path).is_err());
+
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn disc_iso_validation_accepts_a_large_udf_extent_with_an_early_terminator() {
+        use std::io::{Seek, SeekFrom, Write};
+
+        let path = std::env::temp_dir().join(format!(
+            "foxide-disc-large-udf-extent-{}-{}.iso",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.set_len(514 * 2_048).unwrap();
+        file.seek(SeekFrom::Start(256 * 2_048)).unwrap();
+        let mut anchor = [0_u8; 512];
+        anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
+        anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        anchor[10..12].copy_from_slice(&496_u16.to_le_bytes());
+        anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
+        anchor[16..20].copy_from_slice(&(257 * 2_048_u32).to_le_bytes());
+        anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
+        let crc = udf_descriptor_crc(&anchor[16..]);
+        anchor[8..10].copy_from_slice(&crc.to_le_bytes());
+        anchor[4] = anchor[..16]
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 4)
+            .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
+        file.write_all(&anchor).unwrap();
+        file.seek(SeekFrom::Start(257 * 2_048)).unwrap();
+        for (identifier, location) in [(1, 257), (5, 258), (6, 259), (8, 260)] {
+            file.write_all(&udf_test_descriptor(identifier, location))
+                .unwrap();
+        }
+        drop(file);
+
+        assert!(DiscKind::BluRay.validate_source(&path).is_ok());
 
         std::fs::remove_file(path).unwrap();
     }
