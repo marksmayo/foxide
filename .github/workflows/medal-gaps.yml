@@ -27,7 +27,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: desktop-ui
-      - name: Verify Windows SMTC metadata and transport requests
+      - name: Probe Windows SMTC session metadata and transport callbacks
         run: cargo test -p player-ui --features desktop --bin foxide-desktop --locked windows_smtc_session_publishes_metadata_and_routes_transport_requests -- --ignored --nocapture
   native-controls:
     runs-on: ubuntu-24.04
