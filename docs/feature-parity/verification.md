@@ -93,3 +93,30 @@ Report only behavior and the result for each row. Do not include device names, n
 ## Windows desktop gesture smoke (2026-11-26)
 
 On the Windows development build, the generated H.264 fixture loaded and rendered. With playback paused at 0 seconds, a 40-pixel horizontal drag moved the position to 2 seconds. A 40-pixel downward drag changed volume from 100 to 95. Injected horizontal scrolling moved position from about 2.97 to 1.97 seconds, and injected vertical scrolling changed volume from 95 to 97.5. These checks exercise the desktop mouse/scroll event path only; they do not verify a physical trackpad, touchscreen, or controller. The physical acceptance checklist above remains pending, and no feature medal is claimed.
+
+
+## Exact-head workflow snapshot (2026-11-30)
+
+Current branch heads for the listed Interface, Audio, and Playback follow-ups have completed their hosted workflows successfully. The PR checks pages are linked for each exact current head. A passing CodSpeed workflow is only workflow completion; it does not establish a measured performance change.
+
+| Workstream | PR and head | Hosted checks |
+|---|---|---:|
+| Interface | [#36 ecfbc4f](https://github.com/marksmayo/foxide/pull/36/checks) | 7/7 passed |
+| Interface | [#48 006b392](https://github.com/marksmayo/foxide/pull/48/checks) | 7/7 passed |
+| Interface | [#56 0a6246c](https://github.com/marksmayo/foxide/pull/56/checks) | 7/7 passed |
+| Interface | [#43 1d45a43](https://github.com/marksmayo/foxide/pull/43/checks) | 7/7 passed |
+| Audio | [#26 c5b5181](https://github.com/marksmayo/foxide/pull/26/checks) | 7/7 passed |
+| Audio | [#27 464484d](https://github.com/marksmayo/foxide/pull/27/checks) | 7/7 passed |
+| Audio | [#28 62b7b78](https://github.com/marksmayo/foxide/pull/28/checks) | 7/7 passed |
+| Audio | [#35 dab6f84](https://github.com/marksmayo/foxide/pull/35/checks) | 8/8 passed |
+| Audio | [#42 c73dee1](https://github.com/marksmayo/foxide/pull/42/checks) | 7/7 passed |
+| Audio | [#46 311668c](https://github.com/marksmayo/foxide/pull/46/checks) | 7/7 passed |
+| Audio | [#49 e4016eb](https://github.com/marksmayo/foxide/pull/49/checks) | 7/7 passed |
+| Audio | [#51 b12e6cc](https://github.com/marksmayo/foxide/pull/51/checks) | 7/7 passed |
+| Audio | [#55 78e7c0e](https://github.com/marksmayo/foxide/pull/55/checks) | 7/7 passed |
+| Playback | [#29 6a75f8b](https://github.com/marksmayo/foxide/pull/29/checks) | 7/7 passed |
+| Playback | [#31 898c5b2](https://github.com/marksmayo/foxide/pull/31/checks) | 7/7 passed |
+| Playback | [#47 323f08b](https://github.com/marksmayo/foxide/pull/47/checks) | 7/7 passed |
+| Playback | [#52 7b9d3b8](https://github.com/marksmayo/foxide/pull/52/checks) | 7/7 passed |
+
+All listed PRs remain implementation/evidence follow-ups. Physical device or OS-session acceptance is still outstanding where each PR body states it; this snapshot does not change parity stages or medal counts.
