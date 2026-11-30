@@ -1548,16 +1548,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     match publish_result {
                         Some(Ok(())) => {}
                         Some(Err(error)) => {
-                            let message = error.to_string();
-                            retry_for_refresh
-                                .borrow_mut()
-                                .retry_after_session_error(error, std::time::Instant::now());
-                            session_for_refresh.borrow_mut().take();
+                            let (_, message) = system_media::recover_session_after_publish_error(
+                                &mut session_for_refresh.borrow_mut(),
+                                &mut retry_for_refresh.borrow_mut(),
+                                error,
+                                std::time::Instant::now(),
+                            );
                             let mut last_error = error_for_refresh.borrow_mut();
                             if last_error.as_deref() != Some(message.as_str()) {
-                                ui.set_status(
-                                    format!("System media controls unavailable: {message}").into(),
-                                );
+                                ui.set_status(message.clone().into());
                                 *last_error = Some(message);
                             }
                         }

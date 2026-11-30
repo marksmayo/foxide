@@ -85,6 +85,22 @@ impl AttachRetry {
     }
 }
 
+pub(super) fn recover_session_after_publish_error<T>(
+    session: &mut Option<T>,
+    retry: &mut AttachRetry,
+    error: playwire::Error,
+    now: Instant,
+) -> (bool, String) {
+    *session = None;
+    let detail = match &error {
+        playwire::Error::Unavailable(detail) => detail.clone(),
+        error => error.to_string(),
+    };
+    let message = format!("System media controls unavailable: {detail}");
+    let retryable = retry.retry_after_session_error(error, now);
+    (retryable, message)
+}
+
 fn drain_commands(receiver: &Receiver<MediaCommand>, mut apply: impl FnMut(Action)) {
     while let Ok(command) = receiver.try_recv() {
         if let Some(action) = action_for_command(command) {
@@ -269,7 +285,7 @@ fn platform_config(ui: &PlayerWindow) -> Result<Option<PlayerConfig>, String> {
 mod tests {
     use super::{
         AttachOutcome, AttachRetry, MediaCommand, TrackIdentity, command_for_event, drain_commands,
-        playback_state,
+        playback_state, recover_session_after_publish_error,
     };
     use player_render::Snapshot;
     use player_ui::{Action, UiState};
@@ -346,6 +362,30 @@ mod tests {
         ));
         assert!(!retry.due(start));
         assert!(!retry.due(start + Duration::from_millis(999)));
+        assert!(retry.due(start + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn transient_publish_failure_clears_the_stale_session_before_retrying() {
+        let start = Instant::now();
+        let mut session = Some("stale controls");
+        let mut retry = AttachRetry::default();
+        retry.finish();
+
+        let (retryable, message) = recover_session_after_publish_error(
+            &mut session,
+            &mut retry,
+            playwire::Error::Unavailable("session bus disconnected".into()),
+            start,
+        );
+
+        assert!(retryable);
+        assert_eq!(
+            message,
+            "System media controls unavailable: session bus disconnected"
+        );
+        assert!(session.is_none());
+        assert!(!retry.due(start));
         assert!(retry.due(start + Duration::from_secs(1)));
     }
 
