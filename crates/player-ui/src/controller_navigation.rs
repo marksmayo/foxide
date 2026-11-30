@@ -8,6 +8,8 @@ use slint::{
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+const MAX_CONTROLLER_EVENTS_PER_TICK: usize = 256;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ControllerAction {
     FocusPrevious,
@@ -37,13 +39,17 @@ fn translate_event(event: EventType) -> Option<ControllerEvent> {
     }
 }
 
-fn next_controller_event(
+fn process_raw_events(
     mut next_event: impl FnMut() -> Option<EventType>,
-) -> Option<ControllerEvent> {
-    loop {
-        let event = next_event()?;
-        if let Some(event) = translate_event(event) {
-            return Some(event);
+    mut set_status: impl FnMut(&'static str),
+    mut perform_action: impl FnMut(ControllerAction),
+) {
+    for _ in 0..MAX_CONTROLLER_EVENTS_PER_TICK {
+        let Some(raw_event) = next_event() else {
+            break;
+        };
+        if let Some(event) = translate_event(raw_event) {
+            process_controller_event(event, &mut set_status, &mut perform_action);
         }
     }
 }
@@ -102,24 +108,34 @@ fn execute_action(
     }
 }
 
+#[cfg(test)]
 fn process_events(
     mut next_event: impl FnMut() -> Option<ControllerEvent>,
     mut set_status: impl FnMut(&'static str),
     mut perform_action: impl FnMut(ControllerAction),
 ) {
     while let Some(event) = next_event() {
-        match event {
-            ControllerEvent::Connected => set_status("Game controller connected"),
-            ControllerEvent::Disconnected => set_status("Game controller disconnected"),
-            ControllerEvent::ButtonPressed(button) | ControllerEvent::ButtonRepeated(button) => {
-                if let Some(action) = action_for_button(button) {
-                    perform_action(action);
-                }
+        process_controller_event(event, &mut set_status, &mut perform_action);
+    }
+}
+
+fn process_controller_event(
+    event: ControllerEvent,
+    set_status: &mut impl FnMut(&'static str),
+    perform_action: &mut impl FnMut(ControllerAction),
+) {
+    match event {
+        ControllerEvent::Connected => set_status("Game controller connected"),
+        ControllerEvent::Disconnected => set_status("Game controller disconnected"),
+        ControllerEvent::ButtonPressed(button) | ControllerEvent::ButtonRepeated(button) => {
+            if let Some(action) = action_for_button(button) {
+                perform_action(action);
             }
         }
     }
 }
 
+#[cfg(test)]
 pub(super) fn dispatch_events_for_ui(
     ui: &PlayerWindow,
     state: &Rc<RefCell<UiState>>,
@@ -165,13 +181,10 @@ pub(super) fn install(
         let Some(ui) = weak.upgrade() else {
             return;
         };
-        dispatch_events_for_ui(
-            &ui,
-            &state,
-            &engine,
-            std::iter::from_fn(|| {
-                next_controller_event(|| gilrs.next_event().map(|event| event.event))
-            }),
+        process_raw_events(
+            || gilrs.next_event().map(|event| event.event),
+            |status| ui.set_status(status.into()),
+            |action| apply_action(&ui, &state, &engine, action),
         );
     });
     timer
@@ -180,8 +193,8 @@ pub(super) fn install(
 #[cfg(test)]
 mod tests {
     use super::{
-        ControllerAction, ControllerEvent, action_for_button, execute_action,
-        next_controller_event, process_events, translate_event,
+        ControllerAction, ControllerEvent, MAX_CONTROLLER_EVENTS_PER_TICK, action_for_button,
+        execute_action, process_events, process_raw_events, translate_event,
     };
     use gilrs::{Button, EventType};
     use player_ui::Action;
@@ -324,11 +337,27 @@ mod tests {
     #[test]
     fn unsupported_driver_events_do_not_block_later_controller_events() {
         let mut events = [EventType::Dropped, EventType::Connected].into_iter();
+        let mut statuses = Vec::new();
 
-        assert_eq!(
-            next_controller_event(|| events.next()),
-            Some(ControllerEvent::Connected)
+        process_raw_events(|| events.next(), |status| statuses.push(status), |_| {});
+        assert_eq!(statuses, ["Game controller connected"]);
+    }
+
+    #[test]
+    fn controller_poll_bounds_unsupported_driver_backlogs_per_ui_tick() {
+        let mut polled = 0;
+        let mut actions = Vec::new();
+        process_raw_events(
+            || {
+                polled += 1;
+                Some(EventType::Dropped)
+            },
+            |_| {},
+            |action| actions.push(action),
         );
+
+        assert!(actions.is_empty());
+        assert_eq!(polled, MAX_CONTROLLER_EVENTS_PER_TICK);
     }
 
     #[test]
