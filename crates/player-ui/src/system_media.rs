@@ -62,6 +62,21 @@ impl AttachRetry {
         self.finished = true;
     }
 
+    pub(super) fn retry_after_session_error(
+        &mut self,
+        error: playwire::Error,
+        now: Instant,
+    ) -> bool {
+        if matches!(error, playwire::Error::Unavailable(_)) {
+            self.finished = false;
+            self.next_attempt = now + ATTACH_RETRY_INTERVAL;
+            true
+        } else {
+            self.finish();
+            false
+        }
+    }
+
     pub(super) fn observe(&mut self, outcome: &AttachOutcome) {
         match outcome {
             AttachOutcome::Attached(_) | AttachOutcome::PermanentFailure(_) => self.finish(),
@@ -81,7 +96,6 @@ fn drain_commands(receiver: &Receiver<MediaCommand>, mut apply: impl FnMut(Actio
 pub(super) struct SystemMediaSession {
     controls: MediaControls,
     identity: TrackIdentity,
-    pub(super) last_error: Option<String>,
     _command_timer: slint::Timer,
 }
 
@@ -109,11 +123,14 @@ impl TrackIdentity {
 }
 
 impl SystemMediaSession {
-    pub(super) fn publish(&mut self, snapshot: &Snapshot, state: &UiState) -> Result<(), String> {
+    pub(super) fn publish(
+        &mut self,
+        snapshot: &Snapshot,
+        state: &UiState,
+    ) -> Result<(), playwire::Error> {
         let track_id = self.identity.id_for(snapshot, state);
         self.controls
             .set_state(&playback_state(snapshot, state, &track_id))
-            .map_err(|error| error.to_string())
     }
 }
 
@@ -158,7 +175,6 @@ pub(super) fn attach(
     Ok(AttachOutcome::Attached(SystemMediaSession {
         controls,
         identity: TrackIdentity::default(),
-        last_error: None,
         _command_timer: command_timer,
     }))
 }
@@ -315,6 +331,31 @@ mod tests {
             }
         };
         retry.observe(&permanent);
+        assert!(!retry.due(start + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn an_unavailable_attached_session_is_dropped_and_retried_after_backoff() {
+        let start = Instant::now();
+        let mut retry = AttachRetry::default();
+        retry.finish();
+
+        assert!(retry.retry_after_session_error(
+            playwire::Error::Unavailable("session bus disconnected".into()),
+            start,
+        ));
+        assert!(!retry.due(start));
+        assert!(!retry.due(start + Duration::from_millis(999)));
+        assert!(retry.due(start + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn permanent_attached_session_errors_do_not_restart_attachment_attempts() {
+        let start = Instant::now();
+        let mut retry = AttachRetry::default();
+        retry.finish();
+
+        assert!(!retry.retry_after_session_error(playwire::Error::Unsupported, start,));
         assert!(!retry.due(start + Duration::from_secs(60)));
     }
 

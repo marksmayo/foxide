@@ -1541,17 +1541,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                     }
-                    if let Some(session) = session_for_refresh.borrow_mut().as_mut() {
-                        match session.publish(&snapshot, &controller.borrow()) {
-                            Ok(()) => session.last_error = None,
-                            Err(error) if session.last_error.as_deref() != Some(error.as_str()) => {
-                                session.last_error = Some(error.clone());
+                    let publish_result = session_for_refresh
+                        .borrow_mut()
+                        .as_mut()
+                        .map(|session| session.publish(&snapshot, &controller.borrow()));
+                    match publish_result {
+                        Some(Ok(())) => {}
+                        Some(Err(error)) => {
+                            let message = error.to_string();
+                            retry_for_refresh
+                                .borrow_mut()
+                                .retry_after_session_error(error, std::time::Instant::now());
+                            session_for_refresh.borrow_mut().take();
+                            let mut last_error = error_for_refresh.borrow_mut();
+                            if last_error.as_deref() != Some(message.as_str()) {
                                 ui.set_status(
-                                    format!("System media controls unavailable: {error}").into(),
+                                    format!("System media controls unavailable: {message}").into(),
                                 );
+                                *last_error = Some(message);
                             }
-                            Err(_) => {}
                         }
+                        None => {}
                     }
                 } else {
                     // A transient try-lock miss must not lose an idle update.
