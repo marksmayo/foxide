@@ -25,7 +25,6 @@ fn benchmark_startup_is_explicit_and_preserves_speed_and_pause() {
     let invalid = Args::try_parse_from(["foxide-desktop", "--speed", "NaN"]).unwrap();
     assert!(startup_commands(&invalid).is_err());
 }
-
 use slint::{
     Model,
     platform::{
