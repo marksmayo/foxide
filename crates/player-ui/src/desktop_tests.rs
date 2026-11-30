@@ -284,13 +284,13 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     assert!(ui.get_disc_playback());
     let bluray_iso = disc_root.join("bluray.iso");
     let mut image = std::fs::File::create(&bluray_iso).unwrap();
-    image.set_len(261 * 2_048).unwrap();
+    image.set_len(273 * 2_048).unwrap();
     image.seek(SeekFrom::Start(256 * 2_048)).unwrap();
     let mut anchor = [0_u8; 512];
     anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
     anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
     anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
-    anchor[16..20].copy_from_slice(&(4 * 2_048_u32).to_le_bytes());
+    anchor[16..20].copy_from_slice(&(16 * 2_048_u32).to_le_bytes());
     anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
     anchor[4] = anchor[..16]
         .iter()
