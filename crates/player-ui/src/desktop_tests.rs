@@ -1416,6 +1416,32 @@ fn windows_smtc_session_publishes_metadata_and_routes_transport_requests() {
                             }
                             event_deadline = None;
                             step += 1;
+                            controls
+                                .as_mut()
+                                .unwrap()
+                                .set_state(&PlaybackState {
+                                    track: Some(Track {
+                                        id: "smtc_ci_track".into(),
+                                        title: timer_title.clone(),
+                                        artists: vec!["Foxide CI artist".into()],
+                                        album: "Foxide CI album".into(),
+                                        ..Track::default()
+                                    }),
+                                    playing: step != 1,
+                                    position: if step >= 5 {
+                                        Duration::from_secs(5)
+                                    } else {
+                                        Duration::from_secs(12)
+                                    },
+                                    duration: Some(Duration::from_secs(90)),
+                                    capabilities: Capabilities {
+                                        can_go_next: true,
+                                        can_go_previous: true,
+                                        can_seek: true,
+                                    },
+                                    ..PlaybackState::default()
+                                })
+                                .map_err(|error| error.to_string())?;
                         }
                         Err(mpsc::TryRecvError::Empty) => {
                             if Instant::now() >= event_deadline.unwrap() {
