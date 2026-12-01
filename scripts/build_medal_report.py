@@ -51,27 +51,57 @@ def chart(platform, board):
 
 def medal_rows(boards, kind='overall'):
     rows = {}
-    features = {}
+    feature_applicable = {}
+    feature_awarded = {}
     for board in boards.values():
         for p in board['players']:
-            row = rows.setdefault(p['id'], dict(id=p['id'], name=p['name'], gold=0, silver=0, bronze=0))
+            row = rows.setdefault(p['id'], dict(id=p['id'], name=p['name'], gold=0, silver=0, bronze=0, no_medal=0))
             if kind != 'features':
                 for medal in ('gold', 'silver', 'bronze'):
                     row[medal] += p['performance_' + medal]
         for feature in board['features']:
+            for player in feature['applicable']:
+                feature_applicable.setdefault(player, set()).add(feature['id'])
             for player in feature['awards']:
-                features.setdefault(player, set()).add(feature['id'])
+                feature_awarded.setdefault(player, set()).add(feature['id'])
+        if kind != 'features':
+            for event in board['performance']:
+                for ranking in event['rankings']:
+                    if ranking['medal'] is None:
+                        rows[ranking['player']]['no_medal'] += 1
     if kind != 'performance':
-        for player, ids in features.items():
-            rows[player]['gold'] += len(ids)
+        for player in feature_applicable.keys() | feature_awarded.keys():
+            rows[player]['gold'] += len(feature_awarded.get(player, set()))
+            rows[player]['no_medal'] += len(feature_applicable.get(player, set()) - feature_awarded.get(player, set()))
     return sorted(rows.values(), key=lambda p: (-p['gold'], -p['silver'], -p['bronze'], p['name']))
 
 
 def medal_table(rows):
-    parts = ['| Player | 🥇 | 🥈 | 🥉 | Total |\n|---|---:|---:|---:|---:|\n']
+    parts = ['| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |\n|---|---:|---:|---:|---:|---:|\n']
     for p in rows:
-        parts.append(f'| {md(p["name"])} | {p["gold"]} | {p["silver"]} | {p["bronze"]} | {p["gold"]+p["silver"]+p["bronze"]} |\n')
+        parts.append(f'| {md(p["name"])} | {p["gold"]} | {p["silver"]} | {p["bronze"]} | {p.get("no_medal", 0)} | {p["gold"]+p["silver"]+p["bronze"]} |\n')
     return ''.join(parts)
+
+
+def update_medal_tables(text, boards):
+    for title, kind in [('Overall', 'overall'), ('Performance', 'performance'), ('Features', 'features')]:
+        marker = f'**{title}**\n\n'
+        start = text.index(marker) + len(marker)
+        end = text.index('\n\n', start)
+        text = text[:start] + medal_table(medal_rows(boards, kind)).rstrip('\n') + text[end:]
+    for platform, board in boards.items():
+        marker = f'### {LABELS[platform]} medals\n\n'
+        start = text.index(marker) + len(marker)
+        end = text.index('\n\n', start)
+        text = text[:start] + medal_table(medal_rows({platform: board})).rstrip('\n') + text[end:]
+    text = text.replace(
+        'Documented feature support earns shared gold; unknown does not mean unsupported.',
+        'Documented feature support earns shared gold; unknown does not mean unsupported. '
+        'Non-medals count applicable feature events without an award plus eligible performance entrants '
+        'outside medal positions; omitted universal feature events and ineligible or unmeasured performance '
+        'events are excluded.',
+    )
+    return text
 
 
 def md(value):
@@ -163,7 +193,7 @@ def scenario_chart(field):
 
 def markdown(boards, relative, sessions=(), provenance=None):
     parts = ['\n## Benchmark\n\n### Latest results\n\n']
-    parts.append('Every metric is a separate medal event within one platform, host, fixture and settings cohort. Performance requires ≥3 verified repeats and ≥2 comparable entrants. Documented feature support earns shared gold; unknown does not mean unsupported.\n\n')
+    parts.append('Every metric is a separate medal event within one platform, host, fixture and settings cohort. Performance requires ≥3 verified repeats and ≥2 comparable entrants. Documented feature support earns shared gold; unknown does not mean unsupported. Non-medals count applicable feature events without an award plus eligible performance entrants outside medal positions; omitted universal feature events and ineligible or unmeasured performance events are excluded.\n\n')
     parts.append('Overall feature gold counts each feature once across applicable platforms; performance totals count every eligible field. These totals are not an overall speed ranking.\n\n')
     for title, kind in [('Overall', 'overall'), ('Performance', 'performance'), ('Features', 'features')]:
         parts.append(f'**{title}**\n\n' + medal_table(medal_rows(boards, kind)) + '\n')
@@ -173,7 +203,7 @@ def markdown(boards, relative, sessions=(), provenance=None):
     for platform, board in boards.items():
         label = LABELS[platform]
         medals.append(f'### {label} medals\n\n')
-        medals.append(medal_table([dict(name=p['name'], gold=p['feature_gold']+p['performance_gold'], silver=p['performance_silver'], bronze=p['performance_bronze']) for p in sorted(board['players'], key=lambda p: (-(p['feature_gold']+p['performance_gold']), -p['performance_silver'], -p['performance_bronze'], p['name']))]))
+        medals.append(medal_table(medal_rows({platform: board})))
         charts.append(f'#### {label}\n\n![{label} medal scores]({relative}/{platform}.svg)\n\n')
         fields = fields_for(platform, board, sessions)
         for field in fields:
@@ -183,6 +213,8 @@ def markdown(boards, relative, sessions=(), provenance=None):
                     row = podium.setdefault(rank['player'], dict(name=field['names'][rank['player']], gold=0, silver=0, bronze=0))
                     if rank['medal']:
                         row[rank['medal']] += 1
+                    else:
+                        row['no_medal'] = row.get('no_medal', 0) + 1
             medals.append(f'\n**{label} · {field["label"]}**\n\n')
             if podium:
                 medals.append(medal_table(sorted(podium.values(), key=lambda p: (-p['gold'], -p['silver'], -p['bronze'], p['name']))) + '\n')
@@ -253,10 +285,11 @@ def render(catalog, protocol, boards, provenance, charts=None):
     for platform, board in boards.items():
         players = board['players']
         names = {p['id']: p['name'] for p in players}
+        medal_totals = {p['id']: p for p in medal_rows({platform: board})}
         performance_by_event = {}
         for cohort in board['performance']:
             performance_by_event.setdefault(cohort['id'], []).append(cohort)
-        scores = ''.join(f'<tr><th scope="row">{esc(p["name"])}</th><td>{p["feature_gold"]}</td><td>{p["performance_gold"]}</td><td>{p["performance_silver"]}</td><td>{p["performance_bronze"]}</td><td title="{esc(board["runtime"][p["id"]]["details"])}">{esc(board["runtime"][p["id"]]["status"])}</td></tr>' for p in players)
+        scores = ''.join(f'<tr><th scope="row">{esc(p["name"])}</th><td>{p["feature_gold"]}</td><td>{p["performance_gold"]}</td><td>{p["performance_silver"]}</td><td>{p["performance_bronze"]}</td><td>{medal_totals[p["id"]]["no_medal"]}</td><td title="{esc(board["runtime"][p["id"]]["details"])}">{esc(board["runtime"][p["id"]]["status"])}</td></tr>' for p in players)
         head = ''.join(f'<th scope="col">{esc(p["name"])}</th>' for p in players)
         rows = []
         for event in board['features']:
@@ -286,7 +319,7 @@ def render(catalog, protocol, boards, provenance, charts=None):
                     color = {'gold': '#e9c669', 'silver': '#aec3d9', 'bronze': '#c58c68'}.get(r['medal'], '#6e829f')
                     bars.append(f'<div class="metricbar">{MEDALS[r["medal"]]} {esc(name)} · {r["value"]:.3g}<i style="display:block;height:4px;border-radius:2px;background:{color};width:{r["value"]/maximum*100:.2f}%"></i></div>')
                 performance_rows.append(f'<tr data-search="{esc(event["name"].lower())}"><th>{esc(event["name"])}<small>{esc(cohort["profile"])}</small></th><td>{esc(event["unit"])}</td><td style="min-width:240px">{"".join(bars) or "Insufficient comparable evidence"}</td><td>{len(ranks)} eligible entrants</td><td>{esc(event["collector"])}</td></tr>')
-        sections.append(f'<section id="{platform}" class="platform" {"" if platform == "windows" else "hidden"}><div class="duo"><article class="panel"><h2>{LABELS[platform]} medal table</h2><p class="muted">Documented support and measured performance have separate tallies.</p><div class="scroll"><table><thead><tr><th>Player</th><th>Feature 🥇</th><th>Perf 🥇</th><th>🥈</th><th>🥉</th><th>Runtime outcome</th></tr></thead><tbody>{scores}</tbody></table></div></article><article class="panel graph">{charts[platform]}<p class="muted">Research date: {esc(catalog["research_date"])}. Source breadth differs; this chart is a documentation tally.</p></article></div><article class="panel"><div class="section-title"><div><span class="eyebrow">THE FEATURE GAMES</span><h2>Shared gold. Every supporter.</h2></div><label>Find an event <input class="filter" placeholder="Subtitles, HDR, playlists…" aria-label="Filter feature events"></label></div><p class="muted">Gold links to supporting documentation. “?” means unknown. Documented support has not necessarily been tested on the installed build. Foobar2000 competes in applicable audio events.</p><div class="scroll"><table class="matrix"><thead><tr><th>Feature event</th>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div></article><article class="panel"><div class="section-title"><div><span class="eyebrow">THE PERFORMANCE GAMES</span><h2>Measured, repeated, comparable.</h2></div><label>Find an event <input class="filter" placeholder="CPU, startup, seeking…" aria-label="Filter performance events"></label></div><div class="scroll"><table><thead><tr><th>Event / cohort</th><th>Unit</th><th>Podium / outcome</th><th>Evidence</th><th>Required collector</th></tr></thead><tbody>{"".join(performance_rows)}</tbody></table></div></article></section>')
+        sections.append(f'<section id="{platform}" class="platform" {"" if platform == "windows" else "hidden"}><div class="duo"><article class="panel"><h2>{LABELS[platform]} medal table</h2><p class="muted">Documented support and measured performance have separate tallies. Non-medals count applicable feature events without award plus eligible performance entrants outside podium places.</p><div class="scroll"><table><thead><tr><th>Player</th><th>Feature 🥇</th><th>Perf 🥇</th><th>🥈</th><th>🥉</th><th>Non-medal</th><th>Runtime outcome</th></tr></thead><tbody>{scores}</tbody></table></div></article><article class="panel graph">{charts[platform]}<p class="muted">Research date: {esc(catalog["research_date"])}. Source breadth differs; this chart is a documentation tally.</p></article></div><article class="panel"><div class="section-title"><div><span class="eyebrow">THE FEATURE GAMES</span><h2>Shared gold. Every supporter.</h2></div><label>Find an event <input class="filter" placeholder="Subtitles, HDR, playlists…" aria-label="Filter feature events"></label></div><p class="muted">Gold links to supporting documentation. “?” means unknown. Documented support has not necessarily been tested on the installed build. Foobar2000 competes in applicable audio events.</p><div class="scroll"><table class="matrix"><thead><tr><th>Feature event</th>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div></article><article class="panel"><div class="section-title"><div><span class="eyebrow">THE PERFORMANCE GAMES</span><h2>Measured, repeated, comparable.</h2></div><label>Find an event <input class="filter" placeholder="CPU, startup, seeking…" aria-label="Filter performance events"></label></div><div class="scroll"><table><thead><tr><th>Event / cohort</th><th>Unit</th><th>Podium / outcome</th><th>Evidence</th><th>Required collector</th></tr></thead><tbody>{"".join(performance_rows)}</tbody></table></div></article></section>')
     style = '''*{box-sizing:border-box}html{color-scheme:dark}body{margin:0;background:#0a1120;color:#e9eef8;font:15px/1.6 system-ui,sans-serif}header,main,footer{max-width:1600px;margin:auto;padding:28px 4vw}header{padding-top:55px}a{color:#9dccff;text-decoration:none}a:hover{text-decoration:underline}.brand,.eyebrow{text-transform:uppercase;letter-spacing:2px;font-size:11px;font-weight:750;color:#ff995e}.brand{font-size:15px}h1{font-size:clamp(40px,6vw,78px);line-height:1.05;letter-spacing:-3px;margin:22px 0}h1 span{color:#ff995e}h2{font-size:23px;line-height:1.25;margin:8px 0 18px}p{max-width:1050px}.lede{font-size:18px;color:#aebdd5}.stats{display:flex;gap:40px;margin:30px 0}.stats b{font-size:32px;display:block;color:#f4f7fd}.stats span,.muted{color:#95a6c2;font-size:13px}.notice{border-left:3px solid #e9c669;background:#192238;padding:20px;border-radius:0 12px 12px 0}.tabs{display:flex;gap:8px;margin:25px 0;position:sticky;top:0;padding:14px 0;background:#0a1120ed;z-index:3}button{border:1px solid #30415e;background:#152039;color:#b9c8df;padding:11px 25px;border-radius:24px;cursor:pointer;font:inherit}button[aria-pressed=true]{background:#ff995e;border-color:#ff995e;color:#161c2c;font-weight:750}.duo{display:grid;grid-template-columns:1fr 1.2fr;gap:22px}.panel{background:#111b30;border:1px solid #23314c;border-radius:16px;padding:26px;margin-bottom:24px;min-width:0}.graph svg{width:100%;height:auto}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:13px}td,th{padding:12px 14px;text-align:left;border-bottom:1px solid #24314a;white-space:nowrap}thead th{font-size:11px;color:#9fb0ca;text-transform:uppercase;letter-spacing:.5px}th[scope=row]{font-weight:550}small{display:block;color:#889bb8;font-size:10px;font-weight:400}.matrix td{text-align:center;min-width:110px}.matrix th:first-child{position:sticky;left:0;background:#111b30;z-index:1}.yes{color:#e9c669;font-size:19px}.yes a{font-size:10px;color:#c4d5ec}.unknown{color:#7f92b1}.section-title{display:flex;justify-content:space-between;align-items:center;gap:20px}.filter{display:block;margin-top:6px;border:1px solid #354565;border-radius:8px;padding:9px 13px;background:#0b1426;color:#fff}label{font-size:11px;color:#a3b5cf}footer{color:#93a7c5;font-size:12px;padding-bottom:45px}[hidden]{display:none!important}@media(max-width:950px){.duo{grid-template-columns:1fr}.section-title{display:block}.panel{padding:18px}.stats{gap:23px}header,main,footer{padding-left:18px;padding-right:18px}}'''
     script = '''const buttons=[...document.querySelectorAll('[data-platform]')],sections=[...document.querySelectorAll('.platform')];let active=null;buttons.forEach(b=>b.addEventListener('click',()=>{if(active===b)return;buttons.forEach(x=>x.setAttribute('aria-pressed',String(x===b)));sections.forEach(s=>{const hidden=s.id!==b.dataset.platform;if(s.hidden!==hidden)s.hidden=hidden});active=b;location.hash=b.dataset.platform}));document.querySelectorAll('.filter').forEach(i=>{const rows=[...i.closest('article').querySelectorAll('tbody tr')];let previous=null;i.addEventListener('input',()=>{const query=i.value.toLowerCase();if(query===previous)return;previous=query;rows.forEach(r=>{const hidden=!r.dataset.search.includes(query);if(r.hidden!==hidden)r.hidden=hidden})})});const selected=buttons.find(b=>b.dataset.platform===location.hash.slice(1));if(selected)selected.click();'''
 

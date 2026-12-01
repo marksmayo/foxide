@@ -9,10 +9,73 @@ import contextlib
 import io
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from build_medal_report import write_report, main, source_link
+from build_medal_report import medal_rows, medal_table, update_medal_tables, write_report, main, source_link
 
 
 class MedalReportTests(unittest.TestCase):
+    def test_medal_tally_counts_only_applicable_feature_and_eligible_performance_non_medals(self):
+        players = [
+            dict(id='foxide', name='Foxide', performance_gold=0,
+                 performance_silver=0, performance_bronze=0),
+            dict(id='other', name='Other', performance_gold=0,
+                 performance_silver=0, performance_bronze=0),
+        ]
+        boards = {
+            'windows': {
+                'players': players,
+                'features': [
+                    dict(id='feature-win', applicable=['foxide', 'other'],
+                         awards={'foxide': 'gold'}),
+                    dict(id='feature-no-medal', applicable=['foxide', 'other'],
+                         awards={'other': 'gold'}),
+                ],
+                'performance': [
+                    dict(rankings=[
+                        dict(player='foxide', medal=None),
+                        dict(player='other', medal='gold'),
+                    ]),
+                    dict(rankings=[dict(player='other', medal='gold')]),
+                ],
+            },
+            'macos': {
+                'players': players,
+                'features': [
+                    dict(id='feature-win', applicable=['foxide', 'other'],
+                         awards={'other': 'gold'}),
+                ],
+                'performance': [],
+            },
+        }
+
+        overall = {row['id']: row for row in medal_rows(boards)}
+        features = {row['id']: row for row in medal_rows(boards, 'features')}
+        performance = {row['id']: row for row in medal_rows(boards, 'performance')}
+
+        self.assertEqual(overall['foxide']['gold'], 1)
+        self.assertEqual(overall['foxide']['no_medal'], 2)
+        self.assertEqual(features['foxide']['no_medal'], 1)
+        self.assertEqual(performance['foxide']['no_medal'], 1)
+        self.assertIn('| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |', medal_table(list(overall.values())))
+
+    def test_refreshes_existing_scoreboard_tables_without_rebuilding_measurements(self):
+        player = dict(id='foxide', name='Foxide', feature_gold=0,
+                      performance_gold=0, performance_silver=0,
+                      performance_bronze=0)
+        boards = {'windows': {
+            'players': [player],
+            'features': [dict(id='feature-1', applicable=['foxide'], awards={})],
+            'performance': [],
+        }}
+        source = ('**Overall**\n\nold\n\n**Performance**\n\nold\n\n'
+                  '**Features**\n\nold\n\n### Windows medals\n\nold\n\n'
+                  'Documented feature support earns shared gold; unknown does not mean unsupported.')
+
+        updated = update_medal_tables(source, boards)
+
+        self.assertEqual(updated.count('| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |'), 4)
+        self.assertEqual(updated.count('| Foxide | 0 | 0 | 0 | 1 | 0 |'), 3)
+        self.assertIn('Non-medals count applicable feature events', updated)
+
     def test_report_links_cannot_execute_script_or_inject_markup(self):
         self.assertEqual(source_link('javascript:alert(1)', '<unsafe>'), '&lt;unsafe&gt;')
 
