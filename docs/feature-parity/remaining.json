@@ -272,8 +272,8 @@
       "id": "upnp_browse",
       "name": "Browse UPnP / DLNA media servers",
       "group": "Network",
-      "stage": "queued",
-      "acceptance": "Needs discovery/browsing adapters, XML validation and isolated server fixtures."
+      "stage": "in_progress",
+      "acceptance": "This PR adds bounded SSDP discovery, local ContentDirectory SOAP browsing, XML/DIDL validation, same-origin playable resource filtering and a desktop browse/play panel with isolated protocol/UI fixtures. Network-device interoperability and physical desktop acceptance remain pending; no feature medal is claimed."
     },
     {
       "id": "upnp_server",

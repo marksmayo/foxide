@@ -1,5 +1,6 @@
 import { Slider, ScrollView, LineEdit, Palette, ComboBox } from "std-widgets.slint";
 export struct RadioRow { id: string, name: string, url: string, detail: string }
+export struct UpnpRow { id: string, title: string, artist: string, folder: bool, url: string }
 export struct CastReceiverRow { name: string, endpoint: string, fingerprint: string }
 export struct BindingRow { key: string, action: string }
 export global Appearance {
@@ -118,6 +119,13 @@ export component PlayerWindow inherits Window {
     callback radio-search(string);
     callback radio-play(string, string);
     callback cancel-services();
+    in-out property <bool> upnp-busy: false;
+    in-out property <string> upnp-device-url;
+    in-out property <string> upnp-status: "Enter a local device description URL to browse its media library.";
+    in-out property <[UpnpRow]> upnp-items;
+    callback upnp-open(string);
+    callback upnp-browse(string);
+    callback upnp-discover();
     in-out property <string> cast-endpoint;
     in-out property <string> cast-fingerprint;
     in-out property <string> cast-status: "Enter a local receiver, inspect its certificate, then review the fingerprint before casting.";
@@ -225,6 +233,7 @@ export component PlayerWindow inherits Window {
         Menu { title: "Media";
             MenuItem { title: "Open files…"; activated => { root.action("open", 0); } }
             MenuItem { title: "Internet radio…"; activated => { root.panel = "radio"; } }
+            MenuItem { title: "Network media library…"; activated => { root.panel = "upnp"; } }
             MenuItem { title: "Open URL…"; activated => { root.panel = "url"; } }
             MenuSeparator {}
             MenuItem { title: "Quit"; activated => { root.action("quit", 0); } }
@@ -469,16 +478,36 @@ export component PlayerWindow inherits Window {
     }
     if (root.panel != ""): Rectangle { background: #050a13bb;
         TouchArea { clicked => { root.panel = ""; } }
-        Rectangle { width: min(parent.width - 60px, 550px); height: root.panel == "preferences" || root.panel == "radio" ? min(parent.height - 30px, 620px) : root.panel == "url" ? 300px : root.panel == "cast" ? min(parent.height - 30px, 680px) : 330px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        Rectangle { width: min(parent.width - 60px, 550px); height: root.panel == "preferences" || root.panel == "radio" || root.panel == "upnp" ? min(parent.height - 30px, 620px) : root.panel == "url" ? 300px : root.panel == "cast" ? min(parent.height - 30px, 680px) : 330px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             background: Appearance.dialog; border-radius: 14px; border-width: 1px; border-color: Appearance.border;
             VerticalLayout { padding: 24px; spacing: 18px;
                 HorizontalLayout {
-                    Text { text: root.panel == "radio" ? "Internet radio" : root.panel == "preferences" ? "Preferences" : root.panel == "url" ? "Open a network stream" : root.panel == "information" ? "Playback information" : root.panel == "shortcuts" ? "Keyboard shortcuts" : root.panel == "cast" ? "Cast to a receiver" : "Foxide"; color: Appearance.text; font-size: 20px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: root.panel == "radio" ? "Internet radio" : root.panel == "upnp" ? "Network media library" : root.panel == "preferences" ? "Preferences" : root.panel == "url" ? "Open a network stream" : root.panel == "information" ? "Playback information" : root.panel == "shortcuts" ? "Keyboard shortcuts" : root.panel == "cast" ? "Cast to a receiver" : "Foxide"; color: Appearance.text; font-size: 20px; font-weight: 600; vertical-alignment: center; }
                     ToolButton { label: "×"; description: "Close dialog"; clicked => { root.panel = ""; } }
                 }
                 if (root.panel == "url"): VerticalLayout { spacing: 14px;
                     LineEdit { text <=> root.url; placeholder-text: "https://… or rtsp://…"; accepted => { root.open-url(root.url); root.panel = ""; } }
                     ToolButton { label: "Open stream"; width: 130px; primary: true; clicked => { root.open-url(root.url); root.panel = ""; } }
+                }
+                if (root.panel == "upnp"): VerticalLayout { spacing: 12px; vertical-stretch: 1;
+                    ToolButton { label: "Back to server root"; width: 150px; available: !root.upnp-busy && root.upnp-device-url != ""; clicked => { root.upnp-open(root.upnp-device-url); } }
+                    HorizontalLayout { spacing: 8px;
+                        LineEdit { text <=> root.upnp-device-url; placeholder-text: "http://192.168.x.x:port/device.xml"; accepted => { if (!root.upnp-busy) { root.upnp-open(root.upnp-device-url); } } }
+                        ToolButton { label: root.upnp-busy ? "Browsing…" : "Open"; width: 82px; available: !root.upnp-busy; primary: true; clicked => { root.upnp-open(root.upnp-device-url); } }
+                    }
+                    ToolButton { label: root.upnp-busy ? "Searching…" : "Find local servers"; width: 160px; available: !root.upnp-busy; clicked => { root.upnp-discover(); } }
+                    Text { text: root.upnp-status; color: Appearance.secondary; wrap: word-wrap; }
+                    ScrollView { vertical-stretch: 1;
+                        VerticalLayout { spacing: 7px;
+                            for entry in root.upnp-items: Rectangle { height: 55px; background: Appearance.sidebar; border-radius: 8px;
+                                HorizontalLayout { padding: 9px; spacing: 8px;
+                                    VerticalLayout { Text { text: entry.title; color: Appearance.text; overflow: elide; } Text { text: entry.artist; color: Appearance.muted; font-size: 11px; overflow: elide; } }
+                                    ToolButton { label: entry.folder ? "Browse" : "Play"; width: 70px; primary: !entry.folder; available: !root.upnp-busy && (entry.folder || entry.url != ""); clicked => { if (entry.folder) { root.upnp-browse(entry.id); } else { root.open-url(entry.url); root.panel = ""; } } }
+                                }
+                            }
+                        }
+                    }
+                    Text { text: "Read-only UPnP ContentDirectory · local network only"; color: Appearance.muted; font-size: 11px; }
                 }
                 if (root.panel == "updates"): VerticalLayout { spacing: 14px;
                     Text { text: root.staged-update-version == "" ? root.update-status : "Version " + root.staged-update-version + " is downloaded and checksum-checked. Restart Foxide to install it."; color: Appearance.secondary; wrap: word-wrap; }

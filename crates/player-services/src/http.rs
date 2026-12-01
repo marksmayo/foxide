@@ -137,6 +137,51 @@ impl CurlClient {
     }
 }
 impl HttpClient for CurlClient {
+    fn get_local(&self, url: &Url, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+        if !crate::upnp::is_local_http(url) {
+            return Err("UPnP devices must use a local HTTP address".into());
+        }
+        let args: Vec<std::ffi::OsString> = [
+            "--disable",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--globoff",
+            "--max-redirs",
+            "0",
+            "--proto",
+            "=http",
+            "--connect-timeout",
+            "3",
+            "--max-time",
+            "8",
+            "--max-filesize",
+            "2097152",
+            "--noproxy",
+            "*",
+            "--user-agent",
+            "Foxide/0.0.1",
+            "--output",
+            "-",
+            "--url",
+            url.as_str(),
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        run_bounded(
+            &self.executable,
+            &args,
+            RunLimits {
+                timeout: std::time::Duration::from_secs(10),
+                stdout: super::radio::RESPONSE_LIMIT,
+                stderr: 8192,
+            },
+            cancel,
+        )
+        .map(|result| result.stdout)
+    }
+
     fn get(&self, url: &Url, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
         public_http_url(url.as_str())?;
         let mut args: Vec<std::ffi::OsString> = [
@@ -179,5 +224,81 @@ impl HttpClient for CurlClient {
         args.extend(["--url".into(), url.as_str().into()]);
         run_bounded(&self.executable, &args, RunLimits::default(), cancel)
             .map(|result| result.stdout)
+    }
+
+    fn post(
+        &self,
+        url: &Url,
+        content_type: &str,
+        action: &str,
+        body: &[u8],
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        let local = match url.host() {
+            Some(url::Host::Domain("localhost")) => true,
+            Some(url::Host::Ipv4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+            Some(url::Host::Ipv6(ip)) => {
+                ip.is_loopback()
+                    || (ip.segments()[0] & 0xfe00) == 0xfc00
+                    || ip.is_unicast_link_local()
+            }
+            Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+            None => false,
+        };
+        if !local
+            || url.scheme() != "http"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || body.len() > 32 * 1024
+            || !matches!(content_type, "text/xml; charset=utf-8")
+            || action.len() > 160
+            || !action
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-.:#".contains(&b))
+        {
+            return Err("UPnP requests must use a local HTTP device and a bounded XML body".into());
+        }
+        let mut args: Vec<std::ffi::OsString> = [
+            "--disable",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--globoff",
+            "--max-redirs",
+            "0",
+            "--proto",
+            "=http",
+            "--connect-timeout",
+            "3",
+            "--max-time",
+            "8",
+            "--max-filesize",
+            "2097152",
+            "--noproxy",
+            "*",
+            "--user-agent",
+            "Foxide/0.0.1",
+            "--header",
+            "Content-Type: text/xml; charset=utf-8",
+            "--header",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        args.push(format!("SOAPAction: \"{action}\"").into());
+        args.push("--data-binary".into());
+        args.push(String::from_utf8_lossy(body).into_owned().into());
+        args.extend(["--url".into(), url.as_str().into()]);
+        run_bounded(
+            &self.executable,
+            &args,
+            RunLimits {
+                timeout: std::time::Duration::from_secs(10),
+                stdout: super::radio::RESPONSE_LIMIT,
+                stderr: 8192,
+            },
+            cancel,
+        )
+        .map(|result| result.stdout)
     }
 }
