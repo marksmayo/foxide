@@ -259,7 +259,7 @@ fn seconds_to_duration(seconds: f64) -> Option<Duration> {
         .flatten()
 }
 
-fn platform_config(ui: &PlayerWindow) -> Result<Option<PlayerConfig>, String> {
+pub(super) fn platform_config(ui: &PlayerWindow) -> Result<Option<PlayerConfig>, String> {
     let config = PlayerConfig::new("Foxide");
     #[cfg(target_os = "windows")]
     {
