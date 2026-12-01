@@ -287,7 +287,12 @@ fn parse_ssdp_location(packet: &[u8], source: IpAddr) -> Option<Url> {
     let host_matches_sender = match (url.host(), source) {
         (Some(url::Host::Ipv4(host)), IpAddr::V4(source)) => host == source,
         (Some(url::Host::Ipv6(host)), IpAddr::V6(source)) => host == source,
-        (Some(url::Host::Domain(name)), _) => name.eq_ignore_ascii_case("localhost"),
+        (Some(url::Host::Domain(name)), IpAddr::V4(source)) => {
+            name.eq_ignore_ascii_case("localhost") && source.is_loopback()
+        }
+        (Some(url::Host::Domain(name)), IpAddr::V6(source)) => {
+            name.eq_ignore_ascii_case("localhost") && source.is_loopback()
+        }
         _ => false,
     };
     host_matches_sender.then_some(url)
@@ -373,5 +378,7 @@ mod tests {
         assert!(parse_ssdp_location(response, "198.51.100.7".parse().unwrap()).is_none());
         let external = b"HTTP/1.1 200 OK\r\nLOCATION: http://example.com/device.xml\r\n\r\n";
         assert!(parse_ssdp_location(external, "192.168.1.20".parse().unwrap()).is_none());
+        let localhost = b"HTTP/1.1 200 OK\r\nLOCATION: http://localhost/device.xml\r\n\r\n";
+        assert!(parse_ssdp_location(localhost, "192.168.1.20".parse().unwrap()).is_none());
     }
 }

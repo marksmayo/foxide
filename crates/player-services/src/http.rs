@@ -249,7 +249,8 @@ impl HttpClient for CurlClient {
             || url.scheme() != "http"
             || !url.username().is_empty()
             || url.password().is_some()
-            || body.len() > 32 * 1024
+            // Keep the complete command line well below Windows' process limit.
+            || body.len() > 8 * 1024
             || !matches!(content_type, "text/xml; charset=utf-8")
             || action.len() > 160
             || !action
