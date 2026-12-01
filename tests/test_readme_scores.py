@@ -31,8 +31,8 @@ class ReadmeScoresTests(unittest.TestCase):
         text = markdown({'windows': board, 'linux': board}, 'docs/scoreboards')
         self.assertIn('**Overall**', text)
         self.assertIn('**Performance**', text)
-        self.assertIn('| Player | 🥇 | 🥈 | 🥉 | Total |', text)
-        self.assertIn('| Foxide | 3 | 0 | 0 | 3 |', text, 'One feature gold plus two platform performance golds')
+        self.assertIn('| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |', text)
+        self.assertIn('| Foxide | 3 | 0 | 0 | 0 | 3 |', text, 'One feature gold plus two platform performance golds and no non-medal events')
         self.assertIn('scenarios.svg', text)
         self.assertIn('Windowed playback', text)
 

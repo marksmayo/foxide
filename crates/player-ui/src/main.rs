@@ -1276,22 +1276,45 @@ fn install_controls(ui: &PlayerWindow, state: &Rc<RefCell<UiState>>, engine: &Op
         if let Some(ui) = weak.upgrade() {
             let paths: Vec<PathBuf> = files.iter().map(|s| PathBuf::from(s.as_str())).collect();
             if subtitle {
-                if let (Some(path), Some(engine)) = (paths.first(), playback.as_ref())
-                    && let Err(error) = engine.command(vec![
-                        "sub-add".into(),
-                        player_core::external_path(path.clone())
-                            .to_string_lossy()
-                            .into_owned(),
-                        "select".into(),
-                    ])
-                {
-                    ui.set_status(error.into());
+                if let Some(path) = paths.first() {
+                    attach_subtitle_file(&ui, playback.as_ref(), path);
                 }
             } else {
                 dispatch(&ui, &controller, &playback, Action::Open(paths));
             }
         }
     });
+}
+
+const MAX_LOCAL_SUBTITLE_BYTES: u64 = 1024 * 1024;
+
+fn attach_subtitle_file(ui: &PlayerWindow, playback: Option<&Rc<Engine>>, path: &std::path::Path) {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => {
+            ui.set_status("Subtitle selection must be a file".into());
+            return;
+        }
+        Err(error) => {
+            ui.set_status(format!("Could not inspect subtitle file: {error}").into());
+            return;
+        }
+    };
+    if metadata.len() > MAX_LOCAL_SUBTITLE_BYTES {
+        ui.set_status("Subtitle file exceeds the 1 MiB size limit".into());
+        return;
+    }
+    if let Some(engine) = playback
+        && let Err(error) = engine.command(vec![
+            "sub-add".into(),
+            player_core::external_path(path.to_path_buf())
+                .to_string_lossy()
+                .into_owned(),
+            "select".into(),
+        ])
+    {
+        ui.set_status(error.into());
+    }
 }
 
 fn update_thumbnail_preview(
