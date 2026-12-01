@@ -141,7 +141,8 @@ fn update_queue(ui: &PlayerWindow, state: &UiState) {
 fn dispatch_action(state: &mut UiState, action: Action) -> Vec<Effect> {
     let clear_visualization = state.audio_visualization
         && match &action {
-            Action::Open(_) | Action::Stop => true,
+            Action::Open(files) if !files.is_empty() => true,
+            Action::Stop => true,
             Action::Next => state
                 .selected
                 .checked_add(1)
@@ -434,6 +435,26 @@ fn refresh_audio_visualization(
     if let Err(error) = engine.command(vec!["set".into(), "lavfi-complex".into(), filter]) {
         ui.set_status(error.into());
     }
+}
+
+fn audio_visualization_source_changed(previous: &Snapshot, current: &Snapshot) -> bool {
+    fn selected_audio_track_id(snapshot: &Snapshot) -> Option<u32> {
+        snapshot
+            .tracks
+            .iter()
+            .find(|track| track.kind == "audio" && track.selected)
+            .map(|track| track.id)
+            .filter(|id| *id > 0)
+    }
+
+    let video_track_selected = current
+        .tracks
+        .iter()
+        .any(|track| track.kind == "video" && track.selected);
+
+    previous.path != current.path
+        || selected_audio_track_id(previous) != selected_audio_track_id(current)
+        || video_track_selected
 }
 
 fn default_preferences_path() -> Option<PathBuf> {
@@ -1598,7 +1619,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ui) = weak.upgrade() {
                 if let Some(snapshot) = status_source.snapshot() {
                     let media_changed = snapshot.path != previous.borrow().path;
-                    let tracks_changed = snapshot.tracks != previous.borrow().tracks;
+                    let visualization_source_changed =
+                        audio_visualization_source_changed(&previous.borrow(), &snapshot);
                     if media_changed {
                         thumbnails.clear();
                         ui.set_thumbnail_available(false);
@@ -1610,7 +1632,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &snapshot,
                         &mut previous.borrow_mut(),
                     );
-                    if media_changed || tracks_changed {
+                    if visualization_source_changed {
                         refresh_audio_visualization(
                             &ui,
                             &controller,
