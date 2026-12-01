@@ -236,6 +236,10 @@ pub fn discover(timeout: Duration) -> Result<Vec<Url>, String> {
     socket
         .send_to(request, "239.255.255.250:1900")
         .map_err(|error| error.to_string())?;
+    collect_ssdp_locations(&socket, timeout)
+}
+
+fn collect_ssdp_locations(socket: &UdpSocket, timeout: Duration) -> Result<Vec<Url>, String> {
     let deadline = Instant::now() + timeout;
     let mut found = Vec::new();
     let mut packet = [0u8; 8192];
@@ -327,6 +331,23 @@ mod tests {
         }
     }
 
+    struct ResponseFixture(Vec<u8>);
+    impl HttpClient for ResponseFixture {
+        fn get(&self, _: &Url, _: &AtomicBool) -> Result<Vec<u8>, String> {
+            unreachable!()
+        }
+        fn post(
+            &self,
+            _: &Url,
+            _: &str,
+            _: &str,
+            _: &[u8],
+            _: &AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            Ok(self.0.clone())
+        }
+    }
+
     #[test]
     fn content_directory_browses_children_through_local_soap_endpoint() {
         let description = r#"<root xmlns="urn:schemas-upnp-org:device-1-0"><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>/control</controlURL></service></serviceList></device></root>"#;
@@ -380,5 +401,123 @@ mod tests {
         assert!(parse_ssdp_location(external, "192.168.1.20".parse().unwrap()).is_none());
         let localhost = b"HTTP/1.1 200 OK\r\nLOCATION: http://localhost/device.xml\r\n\r\n";
         assert!(parse_ssdp_location(localhost, "192.168.1.20".parse().unwrap()).is_none());
+    }
+
+    #[test]
+    fn content_directory_rejects_invalid_descriptions_and_browse_ids() {
+        let url = "http://192.168.1.20/device.xml";
+        assert!(ContentDirectory::from_description("bad url", "<root/>").is_err());
+        assert!(
+            ContentDirectory::from_description("https://example.com/device.xml", "<root/>")
+                .is_err()
+        );
+        assert!(ContentDirectory::from_description(url, "<root>").is_err());
+        assert!(ContentDirectory::from_description(url, &" ".repeat(XML_LIMIT + 1)).is_err());
+        assert!(ContentDirectory::from_description(url, "<root/>").is_err());
+        let no_control = "<root><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType></service></root>";
+        assert!(ContentDirectory::from_description(url, no_control).is_err());
+        let external_control = "<root><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>http://example.com/control</controlURL></service></root>";
+        assert!(ContentDirectory::from_description(url, external_control).is_err());
+        let unsupported = "<root><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/control</controlURL></service></root>";
+        assert!(ContentDirectory::from_description(url, unsupported).is_err());
+
+        let valid = "<root><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>/control</controlURL></service></root>";
+        let directory = ContentDirectory::from_description(url, valid).unwrap();
+        assert!(
+            directory
+                .browse(&ResponseFixture(Vec::new()), "", &AtomicBool::new(false))
+                .is_err()
+        );
+        assert!(
+            directory
+                .browse(
+                    &ResponseFixture(Vec::new()),
+                    &"x".repeat(257),
+                    &AtomicBool::new(false)
+                )
+                .is_err()
+        );
+        let cancelled = AtomicBool::new(true);
+        assert!(
+            directory
+                .browse(&ResponseFixture(Vec::new()), "0", &cancelled)
+                .is_err()
+        );
+        assert!(
+            directory
+                .browse(&ResponseFixture(Vec::new()), "0", &AtomicBool::new(false))
+                .is_err()
+        );
+        assert!(
+            directory
+                .browse(
+                    &ResponseFixture(vec![b'x'; XML_LIMIT + 1]),
+                    "0",
+                    &AtomicBool::new(false)
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn didl_rejects_invalid_root_and_excessive_entries() {
+        assert!(parse_didl("<root/>", "http://192.168.1.20/device.xml").is_err());
+        let items = (0..=ITEM_LIMIT)
+            .map(|i| {
+                format!("<container id=\"{i}\" parentID=\"0\"><title>Folder</title></container>")
+            })
+            .collect::<String>();
+        let xml = format!("<DIDL-Lite>{items}</DIDL-Lite>");
+        assert!(parse_didl(&xml, "http://192.168.1.20/device.xml").is_err());
+        let ignored =
+            "<DIDL-Lite><item id=\"missing\" parentID=\"0\"/><other id=\"ignored\"/></DIDL-Lite>";
+        assert!(
+            parse_didl(ignored, "http://192.168.1.20/device.xml")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn local_address_policy_covers_loopback_private_and_ipv6() {
+        for address in [
+            "127.0.0.1",
+            "192.168.1.1",
+            "169.254.2.3",
+            "[::1]",
+            "[fd00::1]",
+            "[fe80::1]",
+        ] {
+            assert!(is_local_http(
+                &Url::parse(&format!("http://{address}/")).unwrap()
+            ));
+        }
+        for address in [
+            "https://127.0.0.1/",
+            "http://8.8.8.8/",
+            "http://192.168.1.1@8.8.8.8/",
+            "http://device.local/",
+        ] {
+            assert!(!is_local_http(&Url::parse(address).unwrap()));
+        }
+    }
+
+    #[test]
+    fn discovery_collector_reads_local_ssdp_replies_and_times_out_cleanly() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let address = socket.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let reply = b"HTTP/1.1 200 OK\r\nLOCATION: http://127.0.0.1:8200/device.xml\r\n\r\n";
+            sender.send_to(reply, address).unwrap();
+        });
+        let found = collect_ssdp_locations(&socket, Duration::from_millis(80)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].as_str(), "http://127.0.0.1:8200/device.xml");
+        assert!(discover(Duration::ZERO).is_err());
+        assert!(discover(Duration::from_secs(6)).is_err());
     }
 }
