@@ -1201,6 +1201,13 @@ fn install_controls(ui: &PlayerWindow, state: &Rc<RefCell<UiState>>, engine: &Op
 
 const MAX_LOCAL_SUBTITLE_BYTES: u64 = 1024 * 1024;
 
+fn subtitle_media_matches(state: &UiState, expected: &std::path::Path) -> bool {
+    state
+        .playlist
+        .get(state.selected)
+        .is_some_and(|current| current == expected)
+}
+
 fn attach_subtitle_file(ui: &PlayerWindow, playback: Option<&Rc<Engine>>, path: &std::path::Path) {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => metadata,
@@ -1568,7 +1575,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         network_ui::install_subtitles(&ui, Arc::new(network_ui::SystemHttp), state.clone());
     let subtitle_engine = engine.clone();
     let weak_subtitles = ui.as_weak();
-    ui.on_subtitle_added(move |path| {
+    let subtitle_state = state.clone();
+    ui.on_subtitle_added(move |media_path, path| {
+        let expected_media = PathBuf::from(media_path.to_string());
+        if !subtitle_media_matches(&subtitle_state.borrow(), &expected_media) {
+            if let Some(ui) = weak_subtitles.upgrade() {
+                ui.set_subtitle_error(
+                    "The current video changed while downloading; the subtitle was saved but not added".into(),
+                );
+            }
+            return;
+        }
         let result = subtitle_engine
             .as_ref()
             .ok_or_else(|| "Playback engine unavailable".to_string())
@@ -1581,6 +1598,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     format!("Subtitle downloaded but could not be added: {error}").into(),
                 );
             }
+        } else if let Some(ui) = weak_subtitles.upgrade() {
+            ui.set_subtitle_error("Subtitle downloaded and added to playback".into());
         }
     });
     let exit_timer = slint::Timer::default();

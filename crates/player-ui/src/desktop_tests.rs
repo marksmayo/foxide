@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn downloaded_subtitles_are_only_applied_to_the_media_that_requested_them() {
+    let source_media = std::path::PathBuf::from("Film.mkv");
+    let other_media = std::path::PathBuf::from("Other film.mkv");
+    let mut state = UiState::default();
+    state.dispatch(Action::Open(vec![source_media.clone()]));
+    assert!(subtitle_media_matches(&state, &source_media));
+
+    state.dispatch(Action::Open(vec![other_media]));
+    assert!(!subtitle_media_matches(&state, &source_media));
+}
+
+#[test]
 fn benchmark_startup_is_explicit_and_preserves_speed_and_pause() {
     let args = Args::try_parse_from([
         "foxide-desktop",
@@ -758,10 +770,10 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     ui.set_panel("subtitles".into());
     ui.set_subtitle_api_key("test-key".into());
     ui.set_subtitle_query("Film".into());
-    let added_subtitle = Rc::new(RefCell::new(None::<String>));
+    let added_subtitle = Rc::new(RefCell::new(None::<(String, String)>));
     let added_subtitle_callback = added_subtitle.clone();
-    ui.on_subtitle_added(move |path| {
-        *added_subtitle_callback.borrow_mut() = Some(path.to_string())
+    ui.on_subtitle_added(move |media, path| {
+        *added_subtitle_callback.borrow_mut() = Some((media.to_string(), path.to_string()))
     });
     ui.invoke_subtitle_search("Film".into(), "en".into(), "test-key".into());
     let pump_subtitles = || {
@@ -782,10 +794,11 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     assert_eq!(subtitle_row.title, "Film");
     ui.invoke_subtitle_download(subtitle_row.file_id);
     pump_subtitles();
-    let subtitle_path = added_subtitle
+    let (subtitle_media, subtitle_path) = added_subtitle
         .borrow()
         .clone()
         .expect("download must be forwarded to playback");
+    assert_eq!(PathBuf::from(subtitle_media), media_path);
     assert_eq!(
         PathBuf::from(&subtitle_path),
         subtitles_dir.join("Film.en.vtt")

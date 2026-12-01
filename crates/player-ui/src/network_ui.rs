@@ -390,6 +390,10 @@ pub fn install_subtitles<C: HttpClient + 'static>(
             ui.set_subtitle_error("The current item is not a local media file".into());
             return;
         };
+        if media.to_str().is_none() {
+            ui.set_subtitle_error("The current media path cannot be represented safely".into());
+            return;
+        }
         if searched_media.borrow().as_ref() != Some(&media) {
             ui.set_subtitle_error("Media changed after the search; search again".into());
             return;
@@ -412,12 +416,13 @@ pub fn install_subtitles<C: HttpClient + 'static>(
         ui.set_subtitle_busy(true);
         ui.set_subtitle_error("Downloading and validating subtitle…".into());
         reap(&tasks);
-        let (weak, generations, http, key, cancel) = (
+        let (weak, generations, http, key, cancel, media) = (
             weak.clone(),
             generations.clone(),
             http.clone(),
             api_key,
             cancel,
+            media,
         );
         tasks.borrow_mut().push(std::thread::spawn(move || {
             let result = SubtitleProvider::opensubtitles().download_to(
@@ -435,9 +440,9 @@ pub fn install_subtitles<C: HttpClient + 'static>(
                 match result {
                     Ok(path) => {
                         if let Some(path) = path.to_str() {
-                            ui.invoke_subtitle_added(path.into());
-                            ui.set_subtitle_error(
-                                "Subtitle downloaded and added to playback".into(),
+                            ui.invoke_subtitle_added(
+                                media.to_string_lossy().to_string().into(),
+                                path.into(),
                             );
                         } else {
                             ui.set_subtitle_error(
