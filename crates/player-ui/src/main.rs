@@ -139,12 +139,9 @@ fn update_queue(ui: &PlayerWindow, state: &UiState) {
 }
 
 fn dispatch_action(state: &mut UiState, action: Action) -> Vec<Effect> {
-    // Keep the playback-policy dispatch path small; the UI adapter owns the
-    // renderer-specific filter reset that must precede a track replacement.
     let clear_visualization = state.audio_visualization
         && match &action {
-            Action::Open(files) => !files.is_empty(),
-            Action::Stop => true,
+            Action::Open(_) | Action::Stop => true,
             Action::Next => state
                 .selected
                 .checked_add(1)
@@ -397,28 +394,6 @@ fn refresh(
         ui.set_diagnostics(format!("Video renderer: shared OpenGL texture\nRequested decoder: auto-safe\nActive decoder: {}\n\nHardware decoding does not by itself certify zero-copy.\nNative GPU/power acceptance remains platform-specific.\n\n{}", if snapshot.hwdec.is_empty() { "not active" } else { &snapshot.hwdec }, snapshot.error).into());
     }
     *previous = snapshot.clone();
-}
-
-fn audio_visualization_source_changed(previous: &Snapshot, current: &Snapshot) -> bool {
-    fn selected_audio_track_id(snapshot: &Snapshot) -> Option<u32> {
-        snapshot
-            .tracks
-            .iter()
-            .find(|track| track.kind == "audio" && track.selected)
-            .map(|track| track.id)
-            .filter(|id| *id > 0)
-    }
-
-    fn video_track_selected(snapshot: &Snapshot) -> bool {
-        snapshot
-            .tracks
-            .iter()
-            .any(|track| track.kind == "video" && track.selected)
-    }
-
-    previous.path != current.path
-        || selected_audio_track_id(previous) != selected_audio_track_id(current)
-        || video_track_selected(previous) != video_track_selected(current)
 }
 
 fn refresh_audio_visualization(
@@ -1301,22 +1276,45 @@ fn install_controls(ui: &PlayerWindow, state: &Rc<RefCell<UiState>>, engine: &Op
         if let Some(ui) = weak.upgrade() {
             let paths: Vec<PathBuf> = files.iter().map(|s| PathBuf::from(s.as_str())).collect();
             if subtitle {
-                if let (Some(path), Some(engine)) = (paths.first(), playback.as_ref())
-                    && let Err(error) = engine.command(vec![
-                        "sub-add".into(),
-                        player_core::external_path(path.clone())
-                            .to_string_lossy()
-                            .into_owned(),
-                        "select".into(),
-                    ])
-                {
-                    ui.set_status(error.into());
+                if let Some(path) = paths.first() {
+                    attach_subtitle_file(&ui, playback.as_ref(), path);
                 }
             } else {
                 dispatch(&ui, &controller, &playback, Action::Open(paths));
             }
         }
     });
+}
+
+const MAX_LOCAL_SUBTITLE_BYTES: u64 = 1024 * 1024;
+
+fn attach_subtitle_file(ui: &PlayerWindow, playback: Option<&Rc<Engine>>, path: &std::path::Path) {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => {
+            ui.set_status("Subtitle selection must be a file".into());
+            return;
+        }
+        Err(error) => {
+            ui.set_status(format!("Could not inspect subtitle file: {error}").into());
+            return;
+        }
+    };
+    if metadata.len() > MAX_LOCAL_SUBTITLE_BYTES {
+        ui.set_status("Subtitle file exceeds the 1 MiB size limit".into());
+        return;
+    }
+    if let Some(engine) = playback
+        && let Err(error) = engine.command(vec![
+            "sub-add".into(),
+            player_core::external_path(path.to_path_buf())
+                .to_string_lossy()
+                .into_owned(),
+            "select".into(),
+        ])
+    {
+        ui.set_status(error.into());
+    }
 }
 
 fn update_thumbnail_preview(
@@ -1600,8 +1598,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ui) = weak.upgrade() {
                 if let Some(snapshot) = status_source.snapshot() {
                     let media_changed = snapshot.path != previous.borrow().path;
-                    let visualization_source_changed =
-                        audio_visualization_source_changed(&previous.borrow(), &snapshot);
+                    let tracks_changed = snapshot.tracks != previous.borrow().tracks;
                     if media_changed {
                         thumbnails.clear();
                         ui.set_thumbnail_available(false);
@@ -1613,7 +1610,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &snapshot,
                         &mut previous.borrow_mut(),
                     );
-                    if visualization_source_changed {
+                    if media_changed || tracks_changed {
                         refresh_audio_visualization(
                             &ui,
                             &controller,
