@@ -147,6 +147,45 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     )))
     .unwrap();
     let ui = PlayerWindow::new().unwrap();
+    let oversized_subtitle = std::env::temp_dir().join(format!(
+        "foxide-oversized-local-subtitle-{}.srt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&oversized_subtitle);
+    std::fs::write(
+        &oversized_subtitle,
+        vec![b'x'; MAX_LOCAL_SUBTITLE_BYTES as usize],
+    )
+    .unwrap();
+    ui.set_status("Ready".into());
+    attach_subtitle_file(&ui, None, &oversized_subtitle);
+    assert_eq!(
+        ui.get_status(),
+        "Ready",
+        "a subtitle at the file size limit should pass the size check"
+    );
+    std::fs::write(
+        &oversized_subtitle,
+        vec![b'x'; MAX_LOCAL_SUBTITLE_BYTES as usize + 1],
+    )
+    .unwrap();
+    attach_subtitle_file(&ui, None, &oversized_subtitle);
+    assert!(
+        ui.get_status().contains("1 MiB"),
+        "oversized subtitle files should show a size limit before reaching playback"
+    );
+    let _ = std::fs::remove_file(&oversized_subtitle);
+    ui.set_status("Ready".into());
+    attach_subtitle_file(&ui, None, &std::env::temp_dir());
+    assert_eq!(ui.get_status(), "Subtitle selection must be a file");
+    let missing_subtitle = oversized_subtitle.with_extension("missing.srt");
+    let _ = std::fs::remove_file(&missing_subtitle);
+    ui.set_status("Ready".into());
+    attach_subtitle_file(&ui, None, &missing_subtitle);
+    assert!(
+        ui.get_status()
+            .starts_with("Could not inspect subtitle file:")
+    );
     let thumbnails = player_render::ThumbnailController::new();
     let video = Snapshot {
         loaded: true,
