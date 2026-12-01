@@ -3,78 +3,78 @@
 
 ### Latest results
 
-Every metric is a separate medal event within one platform, host, fixture and settings cohort. Performance requires ≥3 verified repeats and ≥2 comparable entrants. Documented feature support earns shared gold; unknown does not mean unsupported.
+Every metric is a separate medal event within one platform, host, fixture and settings cohort. Performance requires ≥3 verified repeats and ≥2 comparable entrants. Documented feature support earns shared gold; unknown does not mean unsupported. Non-medals count applicable feature events without an award plus eligible performance entrants outside medal positions; omitted universal feature events and ineligible or unmeasured performance events are excluded.
 
 Overall feature gold counts each feature once across applicable platforms; performance totals count every eligible field. These totals are not an overall speed ranking.
 
 **Overall**
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| mpv | 71 | 29 | 7 | 107 |
-| Foxide | 68 | 43 | 22 | 133 |
-| VLC | 60 | 14 | 22 | 96 |
-| IINA | 33 | 0 | 0 | 33 |
-| Infuse | 21 | 0 | 0 | 21 |
-| Kodi | 20 | 0 | 0 | 20 |
-| SMPlayer | 19 | 2 | 6 | 27 |
-| MPC-BE | 19 | 0 | 0 | 19 |
-| MPC-HC | 15 | 0 | 0 | 15 |
-| PotPlayer | 14 | 0 | 0 | 14 |
-| KMPlayer | 13 | 0 | 0 | 13 |
-| foobar2000 | 13 | 0 | 0 | 13 |
-| GOM Player | 11 | 0 | 0 | 11 |
-| Plex | 7 | 0 | 0 | 7 |
-| FFplay | 5 | 0 | 0 | 5 |
-| QuickTime Player | 5 | 0 | 0 | 5 |
-| Windows Media Player | 4 | 0 | 0 | 4 |
-| Windows Media Player Legacy | 4 | 0 | 0 | 4 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| mpv | 71 | 29 | 7 | 43 | 107 |
+| Foxide | 68 | 43 | 22 | 41 | 133 |
+| VLC | 60 | 14 | 22 | 55 | 96 |
+| IINA | 33 | 0 | 0 | 46 | 33 |
+| Infuse | 21 | 0 | 0 | 58 | 21 |
+| Kodi | 20 | 0 | 0 | 60 | 20 |
+| SMPlayer | 19 | 2 | 6 | 65 | 27 |
+| MPC-BE | 19 | 0 | 0 | 61 | 19 |
+| MPC-HC | 15 | 0 | 0 | 65 | 15 |
+| PotPlayer | 14 | 0 | 0 | 66 | 14 |
+| KMPlayer | 13 | 0 | 0 | 67 | 13 |
+| foobar2000 | 13 | 0 | 0 | 26 | 13 |
+| GOM Player | 11 | 0 | 0 | 69 | 11 |
+| Plex | 7 | 0 | 0 | 73 | 7 |
+| FFplay | 5 | 0 | 0 | 75 | 5 |
+| QuickTime Player | 5 | 0 | 0 | 74 | 5 |
+| Windows Media Player | 4 | 0 | 0 | 76 | 4 |
+| Windows Media Player Legacy | 4 | 0 | 0 | 76 | 4 |
 
 **Performance**
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| VLC | 35 | 14 | 22 | 71 |
-| mpv | 34 | 29 | 7 | 70 |
-| Foxide | 29 | 43 | 22 | 94 |
-| SMPlayer | 4 | 2 | 6 | 12 |
-| FFplay | 0 | 0 | 0 | 0 |
-| GOM Player | 0 | 0 | 0 | 0 |
-| IINA | 0 | 0 | 0 | 0 |
-| Infuse | 0 | 0 | 0 | 0 |
-| KMPlayer | 0 | 0 | 0 | 0 |
-| Kodi | 0 | 0 | 0 | 0 |
-| MPC-BE | 0 | 0 | 0 | 0 |
-| MPC-HC | 0 | 0 | 0 | 0 |
-| Plex | 0 | 0 | 0 | 0 |
-| PotPlayer | 0 | 0 | 0 | 0 |
-| QuickTime Player | 0 | 0 | 0 | 0 |
-| Windows Media Player | 0 | 0 | 0 | 0 |
-| Windows Media Player Legacy | 0 | 0 | 0 | 0 |
-| foobar2000 | 0 | 0 | 0 | 0 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| VLC | 35 | 14 | 22 | 0 | 71 |
+| mpv | 34 | 29 | 7 | 0 | 70 |
+| Foxide | 29 | 43 | 22 | 0 | 94 |
+| SMPlayer | 4 | 2 | 6 | 0 | 12 |
+| FFplay | 0 | 0 | 0 | 0 | 0 |
+| GOM Player | 0 | 0 | 0 | 0 | 0 |
+| IINA | 0 | 0 | 0 | 0 | 0 |
+| Infuse | 0 | 0 | 0 | 0 | 0 |
+| KMPlayer | 0 | 0 | 0 | 0 | 0 |
+| Kodi | 0 | 0 | 0 | 0 | 0 |
+| MPC-BE | 0 | 0 | 0 | 0 | 0 |
+| MPC-HC | 0 | 0 | 0 | 0 | 0 |
+| Plex | 0 | 0 | 0 | 0 | 0 |
+| PotPlayer | 0 | 0 | 0 | 0 | 0 |
+| QuickTime Player | 0 | 0 | 0 | 0 | 0 |
+| Windows Media Player | 0 | 0 | 0 | 0 | 0 |
+| Windows Media Player Legacy | 0 | 0 | 0 | 0 | 0 |
+| foobar2000 | 0 | 0 | 0 | 0 | 0 |
 
 **Features**
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| Foxide | 39 | 0 | 0 | 39 |
-| mpv | 37 | 0 | 0 | 37 |
-| IINA | 33 | 0 | 0 | 33 |
-| VLC | 25 | 0 | 0 | 25 |
-| Infuse | 21 | 0 | 0 | 21 |
-| Kodi | 20 | 0 | 0 | 20 |
-| MPC-BE | 19 | 0 | 0 | 19 |
-| MPC-HC | 15 | 0 | 0 | 15 |
-| SMPlayer | 15 | 0 | 0 | 15 |
-| PotPlayer | 14 | 0 | 0 | 14 |
-| KMPlayer | 13 | 0 | 0 | 13 |
-| foobar2000 | 13 | 0 | 0 | 13 |
-| GOM Player | 11 | 0 | 0 | 11 |
-| Plex | 7 | 0 | 0 | 7 |
-| FFplay | 5 | 0 | 0 | 5 |
-| QuickTime Player | 5 | 0 | 0 | 5 |
-| Windows Media Player | 4 | 0 | 0 | 4 |
-| Windows Media Player Legacy | 4 | 0 | 0 | 4 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| Foxide | 39 | 0 | 0 | 41 | 39 |
+| mpv | 37 | 0 | 0 | 43 | 37 |
+| IINA | 33 | 0 | 0 | 46 | 33 |
+| VLC | 25 | 0 | 0 | 55 | 25 |
+| Infuse | 21 | 0 | 0 | 58 | 21 |
+| Kodi | 20 | 0 | 0 | 60 | 20 |
+| MPC-BE | 19 | 0 | 0 | 61 | 19 |
+| MPC-HC | 15 | 0 | 0 | 65 | 15 |
+| SMPlayer | 15 | 0 | 0 | 65 | 15 |
+| PotPlayer | 14 | 0 | 0 | 66 | 14 |
+| KMPlayer | 13 | 0 | 0 | 67 | 13 |
+| foobar2000 | 13 | 0 | 0 | 26 | 13 |
+| GOM Player | 11 | 0 | 0 | 69 | 11 |
+| Plex | 7 | 0 | 0 | 73 | 7 |
+| FFplay | 5 | 0 | 0 | 75 | 5 |
+| QuickTime Player | 5 | 0 | 0 | 74 | 5 |
+| Windows Media Player | 4 | 0 | 0 | 76 | 4 |
+| Windows Media Player Legacy | 4 | 0 | 0 | 76 | 4 |
 
 [Raw scores](./medals.json) · [Feature sources](./features.json) · [Performance protocols](./performance-events.json) · [Download optional HTML](./report.html)
 
@@ -82,23 +82,23 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 ### Windows medals
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| mpv | 58 | 17 | 4 | 79 |
-| Foxide | 47 | 22 | 12 | 81 |
-| VLC | 39 | 2 | 13 | 54 |
-| Kodi | 20 | 0 | 0 | 20 |
-| MPC-BE | 19 | 0 | 0 | 19 |
-| MPC-HC | 15 | 0 | 0 | 15 |
-| SMPlayer | 15 | 0 | 0 | 15 |
-| PotPlayer | 14 | 0 | 0 | 14 |
-| KMPlayer | 13 | 0 | 0 | 13 |
-| foobar2000 | 13 | 0 | 0 | 13 |
-| GOM Player | 11 | 0 | 0 | 11 |
-| Plex | 7 | 0 | 0 | 7 |
-| FFplay | 5 | 0 | 0 | 5 |
-| Windows Media Player | 4 | 0 | 0 | 4 |
-| Windows Media Player Legacy | 4 | 0 | 0 | 4 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| mpv | 58 | 17 | 4 | 43 | 79 |
+| Foxide | 47 | 22 | 12 | 41 | 81 |
+| VLC | 39 | 2 | 13 | 55 | 54 |
+| Kodi | 20 | 0 | 0 | 60 | 20 |
+| MPC-BE | 19 | 0 | 0 | 61 | 19 |
+| MPC-HC | 15 | 0 | 0 | 65 | 15 |
+| SMPlayer | 15 | 0 | 0 | 65 | 15 |
+| PotPlayer | 14 | 0 | 0 | 66 | 14 |
+| KMPlayer | 13 | 0 | 0 | 67 | 13 |
+| foobar2000 | 13 | 0 | 0 | 26 | 13 |
+| GOM Player | 11 | 0 | 0 | 69 | 11 |
+| Plex | 7 | 0 | 0 | 73 | 7 |
+| FFplay | 5 | 0 | 0 | 75 | 5 |
+| Windows Media Player | 4 | 0 | 0 | 76 | 4 |
+| Windows Media Player Legacy | 4 | 0 | 0 | 76 | 4 |
 
 **Windows · Software decode · Foxide CLI · Hosted**
 
@@ -217,19 +217,19 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 ### macOS medals
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| Foxide | 45 | 3 | 4 | 52 |
-| mpv | 39 | 9 | 2 | 50 |
-| IINA | 33 | 0 | 0 | 33 |
-| VLC | 28 | 2 | 3 | 33 |
-| Infuse | 21 | 0 | 0 | 21 |
-| Kodi | 19 | 0 | 0 | 19 |
-| SMPlayer | 13 | 0 | 0 | 13 |
-| foobar2000 | 12 | 0 | 0 | 12 |
-| Plex | 6 | 0 | 0 | 6 |
-| QuickTime Player | 5 | 0 | 0 | 5 |
-| FFplay | 4 | 0 | 0 | 4 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| Foxide | 45 | 3 | 4 | 41 | 52 |
+| mpv | 39 | 9 | 2 | 43 | 50 |
+| IINA | 33 | 0 | 0 | 46 | 33 |
+| VLC | 28 | 2 | 3 | 55 | 33 |
+| Infuse | 21 | 0 | 0 | 58 | 21 |
+| Kodi | 19 | 0 | 0 | 60 | 19 |
+| SMPlayer | 13 | 0 | 0 | 66 | 13 |
+| foobar2000 | 12 | 0 | 0 | 27 | 12 |
+| Plex | 6 | 0 | 0 | 73 | 6 |
+| QuickTime Player | 5 | 0 | 0 | 74 | 5 |
+| FFplay | 4 | 0 | 0 | 75 | 4 |
 
 **macOS · Software decode · Foxide CLI · Hosted**
 
@@ -331,15 +331,15 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 ### Linux medals
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| Foxide | 51 | 18 | 6 | 75 |
-| mpv | 45 | 3 | 1 | 49 |
-| VLC | 40 | 10 | 6 | 56 |
-| Kodi | 18 | 0 | 0 | 18 |
-| SMPlayer | 16 | 2 | 6 | 24 |
-| Plex | 5 | 0 | 0 | 5 |
-| FFplay | 3 | 0 | 0 | 3 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| Foxide | 51 | 18 | 6 | 41 | 75 |
+| mpv | 45 | 3 | 1 | 43 | 49 |
+| VLC | 40 | 10 | 6 | 55 | 56 |
+| Kodi | 18 | 0 | 0 | 60 | 18 |
+| SMPlayer | 16 | 2 | 6 | 66 | 24 |
+| Plex | 5 | 0 | 0 | 73 | 5 |
+| FFplay | 3 | 0 | 0 | 75 | 3 |
 
 **Linux · Native UI actions · default application windows · Hosted**
 
