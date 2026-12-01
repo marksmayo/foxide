@@ -1,18 +1,6 @@
 use super::*;
 
 #[test]
-fn downloaded_subtitles_are_only_applied_to_the_media_that_requested_them() {
-    let source_media = std::path::PathBuf::from("Film.mkv");
-    let other_media = std::path::PathBuf::from("Other film.mkv");
-    let mut state = UiState::default();
-    state.dispatch(Action::Open(vec![source_media.clone()]));
-    assert!(subtitle_media_matches(&state, &source_media));
-
-    state.dispatch(Action::Open(vec![other_media]));
-    assert!(!subtitle_media_matches(&state, &source_media));
-}
-
-#[test]
 fn benchmark_startup_is_explicit_and_preserves_speed_and_pause() {
     let args = Args::try_parse_from([
         "foxide-desktop",
@@ -109,6 +97,22 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     )))
     .unwrap();
     let ui = PlayerWindow::new().unwrap();
+    let source_media = PathBuf::from("Film.mkv");
+    let subtitle_state = Rc::new(RefCell::new(UiState::default()));
+    install_subtitle_attachment(&ui, subtitle_state.clone(), None);
+    subtitle_state
+        .borrow_mut()
+        .dispatch(Action::Open(vec![source_media]));
+    ui.invoke_subtitle_added("Film.mkv".into(), "Film.en.srt".into());
+    assert!(
+        ui.get_subtitle_error()
+            .contains("Playback engine unavailable")
+    );
+    subtitle_state
+        .borrow_mut()
+        .dispatch(Action::Open(vec![PathBuf::from("Other film.mkv")]));
+    ui.invoke_subtitle_added("Film.mkv".into(), "Film.en.srt".into());
+    assert!(ui.get_subtitle_error().contains("current video changed"));
     let oversized_subtitle = std::env::temp_dir().join(format!(
         "foxide-oversized-local-subtitle-{}.srt",
         std::process::id()
