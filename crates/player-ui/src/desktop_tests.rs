@@ -713,7 +713,15 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
             Ok(br#"<s:Envelope xmlns:s="urn:s"><s:Body><u:BrowseResponse xmlns:u="urn:u"><Result>&lt;DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/"&gt;&lt;container id="albums" parentID="0"&gt;&lt;dc:title&gt;Albums&lt;/dc:title&gt;&lt;/container&gt;&lt;item id="track" parentID="0"&gt;&lt;dc:title&gt;Track&lt;/dc:title&gt;&lt;res&gt;http://192.168.1.20:8200/track.mp3&lt;/res&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;</Result></u:BrowseResponse></s:Body></s:Envelope>"#.to_vec())
         }
     }
-    network_ui::install_upnp(&ui, Arc::new(UpnpFixture));
+    network_ui::install_upnp_with_discovery(
+        &ui,
+        Arc::new(UpnpFixture),
+        Arc::new(|_| {
+            Ok(vec![
+                player_services::Url::parse("http://192.168.1.20:8200/device.xml").unwrap(),
+            ])
+        }),
+    );
     ui.set_panel("upnp".into());
     ui.invoke_upnp_open("http://192.168.1.20:8200/device.xml".into());
     let pump_upnp = || {
@@ -734,6 +742,13 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     );
     ui.invoke_upnp_browse("albums".into());
     pump_upnp();
+    assert_eq!(ui.get_upnp_items().row_count(), 2);
+    ui.invoke_upnp_discover();
+    pump_upnp();
+    assert_eq!(
+        ui.get_upnp_device_url(),
+        "http://192.168.1.20:8200/device.xml"
+    );
     assert_eq!(ui.get_upnp_items().row_count(), 2);
     let pump_radio = || {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

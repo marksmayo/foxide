@@ -176,19 +176,27 @@ pub fn install_radio<C: HttpClient + 'static>(
 }
 
 pub fn install_upnp<C: HttpClient + 'static>(ui: &PlayerWindow, client: Arc<C>) {
+    install_upnp_with_discovery(ui, client, Arc::new(player_services::upnp::discover));
+}
+
+pub fn install_upnp_with_discovery<C, F>(ui: &PlayerWindow, client: Arc<C>, discover: Arc<F>)
+where
+    C: HttpClient + 'static,
+    F: Fn(std::time::Duration) -> Result<Vec<player_services::Url>, String> + Send + Sync + 'static,
+{
     let directory: Arc<std::sync::Mutex<Option<player_services::upnp::ContentDirectory>>> =
         Arc::new(std::sync::Mutex::new(None));
     let generation = Arc::new(AtomicU64::new(0));
-    let (weak, generation_state) = (ui.as_weak(), generation.clone());
+    let (weak, generation_state, discovery) = (ui.as_weak(), generation.clone(), discover.clone());
     ui.on_upnp_discover(move || {
         let Some(ui) = weak.upgrade() else { return };
         let request = generation_state.fetch_add(1, Ordering::AcqRel) + 1;
         ui.set_upnp_busy(true);
         ui.set_upnp_status("Searching the local network for UPnP media servers (up to five seconds)…".into());
         let window = weak.clone();
-        let generations = generation_state.clone();
+        let (generations, discovery) = (generation_state.clone(), discovery.clone());
         std::thread::spawn(move || {
-            let result = player_services::upnp::discover(std::time::Duration::from_secs(5));
+            let result = discovery(std::time::Duration::from_secs(5));
             let _ = window.upgrade_in_event_loop(move |ui| {
                 if generations.load(Ordering::Acquire) != request { return; }
                 ui.set_upnp_busy(false);
