@@ -57,6 +57,8 @@ jobs:
         run: cargo test -p player-render --features system-media-integration --lib --locked native_snapshot_exposes_embedded_track_metadata -- --ignored --nocapture
       - name: Verify native playlist advances to the queued audio track
         run: cargo test -p player-render --features system-media-integration --lib --locked native_playlist_advances_to_the_queued_audio_track -- --ignored --nocapture
+      - name: Verify desktop Previous and Next actions select queued tracks
+        run: cargo test -p player-ui --features native-controls --bin foxide-desktop --locked native_actions_select_queued_tracks_from_the_desktop_callback -- --ignored --nocapture
       - name: Verify queued audio output has no silent track boundary
         run: cargo test -p player-render --features system-media-integration --lib --locked native_playlist_pcm_capture_has_no_silence_at_track_boundary -- --ignored --nocapture
       - name: Verify gapless playback through the PulseAudio monitor
