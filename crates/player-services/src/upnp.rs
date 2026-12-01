@@ -520,4 +520,39 @@ mod tests {
         assert!(discover(Duration::ZERO).is_err());
         assert!(discover(Duration::from_secs(6)).is_err());
     }
+
+    #[test]
+    fn browse_rejects_bad_soap_encodings_and_didl_payloads() {
+        let description = "<root><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>/control</controlURL></service></root>";
+        let directory =
+            ContentDirectory::from_description("http://192.168.1.20/device.xml", description)
+                .unwrap();
+        for body in [
+            vec![0xff],
+            b"<not-xml".to_vec(),
+            b"<Envelope/>".to_vec(),
+            b"<Envelope><Result>&lt;DIDL-Lite&gt;</Result></Envelope>".to_vec(),
+        ] {
+            assert!(
+                directory
+                    .browse(&ResponseFixture(body), "0", &AtomicBool::new(false))
+                    .is_err()
+            );
+        }
+        let long_id = format!(
+            "<DIDL-Lite><container id=\"{}\" parentID=\"0\"><title>Folder</title></container></DIDL-Lite>",
+            "i".repeat(257)
+        );
+        assert!(parse_didl(&long_id, "http://192.168.1.20/device.xml").is_err());
+    }
+
+    #[test]
+    fn ssdp_discovery_rejects_non_http_and_nonmatching_ipv6_locations() {
+        let https = b"HTTP/1.1 200 OK\r\nLOCATION: https://[fd00::1]/device.xml\r\n\r\n";
+        assert!(parse_ssdp_location(https, "fd00::1".parse().unwrap()).is_none());
+        let mismatched = b"HTTP/1.1 200 OK\r\nLOCATION: http://[fd00::2]/device.xml\r\n\r\n";
+        assert!(parse_ssdp_location(mismatched, "fd00::1".parse().unwrap()).is_none());
+        let matching = b"HTTP/1.1 200 OK\r\nLOCATION: http://[fd00::1]/device.xml\r\n\r\n";
+        assert!(parse_ssdp_location(matching, "fd00::1".parse().unwrap()).is_some());
+    }
 }
