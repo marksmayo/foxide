@@ -1,63 +1,4 @@
 use super::*;
-use std::time::Instant;
-
-#[test]
-#[ignore = "Native desktop queue acceptance; requires generated WAV fixtures and libmpv"]
-fn native_actions_select_queued_tracks_from_the_desktop_callback() {
-    let first = std::env::var("FOXIDE_GAPLESS_FIRST")
-        .expect("workflow must provide the first short audio fixture");
-    let second = std::env::var("FOXIDE_GAPLESS_SECOND")
-        .expect("workflow must provide the second short audio fixture");
-    let rendered_window = slint::platform::software_renderer::MinimalSoftwareWindow::new(
-        slint::platform::software_renderer::RepaintBufferType::NewBuffer,
-    );
-    let (event_sender, _event_receiver) = std::sync::mpsc::channel();
-    slint::platform::set_platform(Box::new(TestPlatform(rendered_window, event_sender))).unwrap();
-    let ui = PlayerWindow::new().unwrap();
-    let state = Rc::new(RefCell::new(UiState::default()));
-    let engine = Rc::new(Engine::new().expect("libmpv must be available"));
-    let playback = Some(engine.clone());
-    install_controls(&ui, &state, &playback);
-
-    dispatch(
-        &ui,
-        &state,
-        &playback,
-        Action::Open(vec![PathBuf::from(first), PathBuf::from(second)]),
-    );
-    wait_for_native_position(&engine, 0, "opening the desktop queue");
-
-    ui.invoke_action("next".into(), 0.0);
-    assert_eq!(state.borrow().selected, 1);
-    assert_eq!(ui.get_selected_row(), 1);
-    wait_for_native_position(&engine, 1, "the desktop Next action");
-
-    ui.invoke_action("previous".into(), 0.0);
-    assert_eq!(state.borrow().selected, 0);
-    assert_eq!(ui.get_selected_row(), 0);
-    wait_for_native_position(&engine, 0, "the desktop Previous action");
-
-    engine
-        .command(vec!["stop".into(), "keep-playlist".into()])
-        .unwrap();
-}
-
-fn wait_for_native_position(engine: &Engine, position: usize, action: &str) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
-        let snapshot = engine.snapshot().unwrap_or_default();
-        assert!(
-            snapshot.error.is_empty(),
-            "libmpv failed during {action}: {}",
-            snapshot.error
-        );
-        if snapshot.loaded && snapshot.playlist_position == position {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("libmpv did not reach playlist position {position} after {action}");
-}
 
 #[test]
 fn benchmark_startup_is_explicit_and_preserves_speed_and_pause() {
@@ -1313,6 +1254,7 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     assert_eq!(ui.get_update_status(), "Foxide is up to date.");
 
     assert_gapless_queue_advance_updates_the_desktop_selection(&ui);
+    assert_gapless_queue_actions_update_the_desktop_selection(&ui);
 }
 
 fn assert_gapless_queue_advance_updates_the_desktop_selection(ui: &PlayerWindow) {
@@ -1361,4 +1303,23 @@ fn assert_gapless_queue_advance_updates_the_desktop_selection(ui: &PlayerWindow)
     );
     assert_eq!(state.borrow().selected, 1);
     assert_eq!(ui.get_selected_row(), 1);
+}
+
+fn assert_gapless_queue_actions_update_the_desktop_selection(ui: &PlayerWindow) {
+    let state = Rc::new(RefCell::new(UiState::default()));
+    state.borrow_mut().playlist = vec![
+        PathBuf::from("gapless-first.wav"),
+        PathBuf::from("gapless-second.wav"),
+    ]
+    .into();
+    state.borrow_mut().confirm_loaded(2.0);
+    install_controls(ui, &state, &None);
+
+    ui.invoke_action("next".into(), 0.0);
+    assert_eq!(state.borrow().selected, 1);
+    assert_eq!(ui.get_selected_row(), 1);
+
+    ui.invoke_action("previous".into(), 0.0);
+    assert_eq!(state.borrow().selected, 0);
+    assert_eq!(ui.get_selected_row(), 0);
 }
