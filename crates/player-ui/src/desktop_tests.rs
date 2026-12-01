@@ -261,10 +261,20 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     assert!(ui.get_disc_playback());
     let dvd_iso = disc_root.join("dvd.iso");
     let mut image = std::fs::File::create(&dvd_iso).unwrap();
-    image.set_len(16 * 2_048 + 2_048).unwrap();
+    image.set_len(16 * 2_048 + 2 * 2_048).unwrap();
     image.seek(std::io::SeekFrom::Start(16 * 2_048)).unwrap();
     let mut descriptor = [0_u8; 2_048];
     descriptor[0] = 1;
+    descriptor[1..6].copy_from_slice(b"CD001");
+    descriptor[6] = 1;
+    descriptor[80..84].copy_from_slice(&18_u32.to_le_bytes());
+    descriptor[84..88].copy_from_slice(&18_u32.to_be_bytes());
+    descriptor[128..130].copy_from_slice(&2_048_u16.to_le_bytes());
+    descriptor[130..132].copy_from_slice(&2_048_u16.to_be_bytes());
+    image.write_all(&descriptor).unwrap();
+    image.seek(std::io::SeekFrom::Start(17 * 2_048)).unwrap();
+    descriptor.fill(0);
+    descriptor[0] = 255;
     descriptor[1..6].copy_from_slice(b"CD001");
     descriptor[6] = 1;
     image.write_all(&descriptor).unwrap();
@@ -274,12 +284,33 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     assert!(ui.get_disc_playback());
     let bluray_iso = disc_root.join("bluray.iso");
     let mut image = std::fs::File::create(&bluray_iso).unwrap();
-    image.set_len(256 * 2_048 + 16).unwrap();
+    image.set_len(273 * 2_048).unwrap();
     image.seek(SeekFrom::Start(256 * 2_048)).unwrap();
-    let mut anchor = [0_u8; 16];
+    let mut anchor = [0_u8; 512];
     anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
+    anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
     anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
+    anchor[16..20].copy_from_slice(&(16 * 2_048_u32).to_le_bytes());
+    anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
+    anchor[4] = anchor[..16]
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != 4)
+        .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
     image.write_all(&anchor).unwrap();
+    image.seek(std::io::SeekFrom::Start(257 * 2_048)).unwrap();
+    for (identifier, location) in [(1_u16, 257_u32), (5, 258), (6, 259), (8, 260)] {
+        let mut descriptor = [0_u8; 2_048];
+        descriptor[0..2].copy_from_slice(&identifier.to_le_bytes());
+        descriptor[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        descriptor[12..16].copy_from_slice(&location.to_le_bytes());
+        descriptor[4] = descriptor[..16]
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 4)
+            .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
+        image.write_all(&descriptor).unwrap();
+    }
     ui.invoke_disc_picked(true, bluray_iso.to_string_lossy().into_owned().into());
     assert_eq!(state.borrow().playlist, vec![bluray_iso]);
     assert_eq!(ui.get_queue_count(), 1);
