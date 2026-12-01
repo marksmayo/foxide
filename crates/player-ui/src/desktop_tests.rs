@@ -1254,6 +1254,7 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     assert_eq!(ui.get_update_status(), "Foxide is up to date.");
 
     assert_gapless_queue_advance_updates_the_desktop_selection(&ui);
+    assert_gapless_queue_actions_update_the_desktop_selection(&ui);
 }
 
 fn assert_gapless_queue_advance_updates_the_desktop_selection(ui: &PlayerWindow) {
@@ -1302,4 +1303,23 @@ fn assert_gapless_queue_advance_updates_the_desktop_selection(ui: &PlayerWindow)
     );
     assert_eq!(state.borrow().selected, 1);
     assert_eq!(ui.get_selected_row(), 1);
+}
+
+fn assert_gapless_queue_actions_update_the_desktop_selection(ui: &PlayerWindow) {
+    let state = Rc::new(RefCell::new(UiState::default()));
+    state.borrow_mut().playlist = vec![
+        PathBuf::from("gapless-first.wav"),
+        PathBuf::from("gapless-second.wav"),
+    ]
+    .into();
+    state.borrow_mut().confirm_loaded(2.0);
+    install_controls(ui, &state, &None);
+
+    ui.invoke_action("next".into(), 0.0);
+    assert_eq!(state.borrow().selected, 1);
+    assert_eq!(ui.get_selected_row(), 1);
+
+    ui.invoke_action("previous".into(), 0.0);
+    assert_eq!(state.borrow().selected, 0);
+    assert_eq!(ui.get_selected_row(), 0);
 }

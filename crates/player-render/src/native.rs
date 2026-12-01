@@ -935,6 +935,59 @@ mod snapshot_allocation_tests {
     }
 
     #[test]
+    #[ignore = "Native playlist acceptance; requires generated short audio fixtures and libmpv"]
+    #[cfg(feature = "system-media-integration")]
+    fn native_playlist_next_and_previous_select_adjacent_audio_tracks() {
+        use std::time::Instant;
+
+        let first = std::env::var("FOXIDE_GAPLESS_FIRST")
+            .expect("workflow must provide the first short audio fixture");
+        let second = std::env::var("FOXIDE_GAPLESS_SECOND")
+            .expect("workflow must provide the second short audio fixture");
+        let engine = Engine::new().expect("libmpv must be available");
+        for (name, value) in [("vo", "null"), ("ao", "null"), ("pause", "no")] {
+            engine
+                .command(vec!["set".into(), name.into(), value.into()])
+                .unwrap();
+        }
+        engine.ready.store(true, Ordering::Release);
+        engine
+            .command(vec!["loadfile".into(), first, "replace".into()])
+            .unwrap();
+        engine
+            .command(vec!["loadfile".into(), second, "append".into()])
+            .unwrap();
+
+        let wait_for_position = |position, action: &str| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline {
+                let snapshot = engine.snapshot().unwrap_or_default();
+                assert!(
+                    snapshot.error.is_empty(),
+                    "libmpv failed during {action}: {}",
+                    snapshot.error
+                );
+                if snapshot.loaded && snapshot.playlist_position == position {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            panic!("libmpv did not select playlist position {position} after {action}");
+        };
+
+        wait_for_position(0, "loading the first track");
+        engine
+            .command(vec!["set".into(), "playlist-pos".into(), "1".into()])
+            .unwrap();
+        wait_for_position(1, "Next selecting the second queue item");
+        engine
+            .command(vec!["set".into(), "playlist-pos".into(), "0".into()])
+            .unwrap();
+        wait_for_position(0, "Previous selecting the first queue item");
+        engine.command(vec!["stop".into()]).unwrap();
+    }
+
+    #[test]
     #[ignore = "Native gapless audio acceptance; requires generated WAV fixtures and libmpv"]
     #[cfg(feature = "system-media-integration")]
     fn native_playlist_pcm_capture_has_no_silence_at_track_boundary() {
@@ -1136,6 +1189,23 @@ mod snapshot_allocation_tests {
         );
     }
 
+    #[test]
+    #[cfg(feature = "system-media-integration")]
+    fn gapless_loopback_analyzer_rejects_a_five_millisecond_dropout_at_any_capture_offset() {
+        let mut samples = test_tone(440.0, 100);
+        samples.extend_from_slice(&test_tone(440.0, 4_400));
+        samples.extend(std::iter::repeat_n(0_i16, 220));
+        samples.extend_from_slice(&test_tone(880.0, 4_410));
+
+        assert!(
+            std::panic::catch_unwind(|| {
+                assert_pcm_wav_has_gapless_boundary(&test_pcm_wav(&samples), "synthetic capture");
+            })
+            .is_err(),
+            "a complete 5 ms dropout must fail even when it straddles aligned windows"
+        );
+    }
+
     #[cfg(feature = "system-media-integration")]
     fn test_tone(frequency: f64, sample_count: usize) -> Vec<i16> {
         (0..sample_count)
@@ -1220,17 +1290,22 @@ mod snapshot_allocation_tests {
             .map(|sample| i16::from_le_bytes([sample[0], sample[1]]) as i32)
             .collect::<Vec<_>>();
         let window = sample_rate as usize / 200;
-        let quiet_windows = samples
-            .chunks(window)
-            .map(|chunk| {
-                let mean_square = chunk
-                    .iter()
-                    .map(|sample| i64::from(*sample) * i64::from(*sample))
-                    .sum::<i64>() as f64
-                    / chunk.len() as f64;
-                mean_square.sqrt() < 1_500.0
-            })
-            .collect::<Vec<_>>();
+        assert!(
+            samples.len() >= window,
+            "{capture_kind} must include at least one 5 ms PCM window"
+        );
+        let mut energy = samples[..window]
+            .iter()
+            .map(|sample| i64::from(*sample).pow(2))
+            .sum::<i64>();
+        let mut quiet_windows = Vec::with_capacity(samples.len() - window + 1);
+        for start in 0..=samples.len() - window {
+            quiet_windows.push((energy as f64 / window as f64).sqrt() < 1_500.0);
+            if start + window < samples.len() {
+                energy -= i64::from(samples[start]).pow(2);
+                energy += i64::from(samples[start + window]).pow(2);
+            }
+        }
         let first_active = quiet_windows
             .iter()
             .position(|quiet| !quiet)
@@ -1240,8 +1315,8 @@ mod snapshot_allocation_tests {
             .rposition(|quiet| !quiet)
             .expect("capture must include the last queued track");
         let frequency_window = sample_rate as usize / 10;
-        let first_start = first_active * window;
-        let last_end = ((last_active + 1) * window).min(samples.len());
+        let first_start = first_active;
+        let last_end = last_active + window;
         assert!(
             first_start + frequency_window <= samples.len()
                 && last_end >= frequency_window
@@ -1264,6 +1339,7 @@ mod snapshot_allocation_tests {
             (750.0..=1_000.0).contains(&last_frequency),
             "{capture_kind}'s second track should be the 880 Hz fixture; measured {last_frequency:.1} Hz"
         );
+        let active_span_ms = ((last_end - first_start) as u64 * 1_000) / u64::from(sample_rate);
         let mut longest_silence_windows = 0;
         let mut current_silence_windows = 0;
         for quiet in &quiet_windows[first_active..=last_active] {
@@ -1274,16 +1350,22 @@ mod snapshot_allocation_tests {
                 current_silence_windows = 0;
             }
         }
-        let active_span_ms = (last_active - first_active) as u64 * 5;
+        let longest_silence_ms = if longest_silence_windows == 0 {
+            0
+        } else {
+            let silence_samples = (longest_silence_windows + window - 1) as u64;
+            ((silence_samples * 1_000 + u64::from(sample_rate) - 1) / u64::from(sample_rate))
+                as usize
+        };
         println!(
             "gapless {capture_kind} sample_rate={sample_rate} sample_count={} first_track_hz={first_frequency:.1} second_track_hz={last_frequency:.1} active_span_ms={active_span_ms} longest_internal_silence_ms={}",
             samples.len(),
-            longest_silence_windows * 5
+            longest_silence_ms
         );
         assert!(
             longest_silence_windows == 0,
             "{capture_kind} contains a track-boundary silence gap of {} ms",
-            longest_silence_windows * 5
+            longest_silence_ms
         );
         active_span_ms
     }
