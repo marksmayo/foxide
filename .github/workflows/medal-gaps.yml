@@ -18,6 +18,17 @@ concurrency:
   group: native-controls-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  windows-smtc:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: desktop-ui
+      - name: Probe Windows SMTC session metadata and transport callbacks
+        run: cargo test -p player-ui --features desktop --bin foxide-desktop --locked windows_smtc_session_publishes_metadata_and_routes_transport_requests -- --ignored --nocapture
   native-controls:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -32,7 +43,7 @@ jobs:
         with:
           key: desktop-ui
       - name: Install native playback dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpv libmpv2 ffmpeg libfontconfig1-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libudev-dev
+          run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpv libmpv2 ffmpeg xvfb libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libegl1-mesa-dev libudev-dev
       - name: Generate deterministic video with audio
         run: |
           mkdir -p results/local

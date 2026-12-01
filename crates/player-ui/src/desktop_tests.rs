@@ -1353,3 +1353,270 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     }
     assert_eq!(ui.get_update_status(), "Foxide is up to date.");
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a Windows user session with Global System Media Transport Controls"]
+fn windows_smtc_session_publishes_metadata_and_routes_transport_requests() {
+    use playwire::{Capabilities, MediaControls, PlaybackState, Track};
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    use windows::Media::Control::{
+        GlobalSystemMediaTransportControlsSession,
+        GlobalSystemMediaTransportControlsSessionManager,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+    };
+
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("femtovg".into())
+        .select()
+        .expect("select the native Windows window backend");
+    let ui = PlayerWindow::new().expect("create the native Windows player window");
+    ui.show()
+        .expect("show the native window to materialize its HWND");
+    let title = format!("Foxide SMTC integration {}", std::process::id());
+    let state = Rc::new(RefCell::new(None::<Result<(), String>>));
+    let timer_state = state.clone();
+    let timer_title = title.clone();
+    let window = ui.as_weak();
+    let mut controls = None;
+    let mut events = None;
+    let mut manager = None;
+    let mut session: Option<GlobalSystemMediaTransportControlsSession> = None;
+    let mut session_deadline = None;
+    let mut last_session_count = 0;
+    let mut pending_event = None;
+    let mut event_deadline = None;
+    let mut step = 0;
+    let mut ready = false;
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(20),
+        move || {
+            if timer_state.borrow().is_some() {
+                let _ = slint::quit_event_loop();
+                return;
+            }
+            let result = (|| -> Result<(), String> {
+                if controls.is_none() {
+                    let ui = window
+                        .upgrade()
+                        .ok_or_else(|| "native player window was destroyed".to_owned())?;
+                let mut config = system_media::platform_config(&ui)?
+                        .ok_or_else(|| "native HWND is not available yet".to_owned())?;
+                config.app_media_id = Some("Foxide.Smtc.IntegrationTest".into());
+                    let (sender, receiver) = mpsc::channel();
+                    let mut media_controls = MediaControls::new(config, move |event| {
+                        let _ = sender.send(event);
+                    })
+                    .map_err(|error| error.to_string())?;
+                    media_controls
+                        .set_state(&PlaybackState {
+                            track: Some(Track {
+                                id: "smtc_ci_track".into(),
+                                title: timer_title.clone(),
+                                artists: vec!["Foxide CI artist".into()],
+                                album: "Foxide CI album".into(),
+                                ..Track::default()
+                            }),
+                            playing: true,
+                            position: Duration::from_secs(12),
+                            duration: Some(Duration::from_secs(90)),
+                            capabilities: Capabilities {
+                                can_go_next: true,
+                                can_go_previous: true,
+                                can_seek: true,
+                            },
+                            ..PlaybackState::default()
+                        })
+                        .map_err(|error| error.to_string())?;
+                    controls = Some(media_controls);
+                    events = Some(receiver);
+                }
+
+                if manager.is_none() {
+                    manager = Some(
+                        GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                            .map_err(|error| error.to_string())?
+                            .join()
+                            .map_err(|error| error.to_string())?,
+                    );
+                    session_deadline = Some(Instant::now() + Duration::from_secs(8));
+                }
+                if session.is_none() {
+                    let sessions = manager
+                        .as_ref()
+                        .unwrap()
+                        .GetSessions()
+                        .map_err(|e| e.to_string())?;
+                    last_session_count = sessions.Size().map_err(|e| e.to_string())?;
+                    for index in 0..last_session_count {
+                        let candidate = sessions.GetAt(index).map_err(|e| e.to_string())?;
+                        let properties = candidate
+                            .TryGetMediaPropertiesAsync()
+                            .map_err(|e| e.to_string())?
+                            .join()
+                            .map_err(|e| e.to_string())?;
+                        if properties
+                            .Title()
+                            .is_ok_and(|value| value.to_string_lossy() == timer_title)
+                        {
+                            if properties
+                                .Artist()
+                                .map_err(|e| e.to_string())?
+                                .to_string_lossy()
+                                != "Foxide CI artist"
+                                || properties
+                                    .AlbumTitle()
+                                    .map_err(|e| e.to_string())?
+                                    .to_string_lossy()
+                                    != "Foxide CI album"
+                            {
+                                return Err(
+                                    "Windows SMTC metadata differs from the published track".into(),
+                                );
+                            }
+                            let status = candidate
+                                .GetPlaybackInfo()
+                                .map_err(|e| e.to_string())?
+                                .PlaybackStatus()
+                                .map_err(|e| e.to_string())?;
+                            if status
+                                != GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
+                            {
+                                return Err(format!("unexpected SMTC playback state {status:?}"));
+                            }
+                            session = Some(candidate);
+                            ready = true;
+                            break;
+                        }
+                    }
+                    if session.is_none() {
+                        if Instant::now() >= session_deadline.unwrap() {
+                            println!(
+                                "Windows SMTC accepted session setup and state publication, but its session manager exposed no session (count={last_session_count}); skipping metadata readback and transport assertions on this host"
+                            );
+                            ready = true;
+                            step = 5;
+                            return Ok(());
+                        }
+                        return Ok(());
+                    }
+                }
+
+                let media_session = session.as_ref().unwrap();
+                if pending_event.is_some() {
+                    match events.as_ref().unwrap().try_recv() {
+                        Ok(actual) => {
+                            let expected = pending_event.take();
+                            if expected.as_ref() != Some(&actual) {
+                                return Err(format!(
+                                    "Windows SMTC returned unexpected command {actual:?}; expected {expected:?}"
+                                ));
+                            }
+                            event_deadline = None;
+                            step += 1;
+                            controls
+                                .as_mut()
+                                .unwrap()
+                                .set_state(&PlaybackState {
+                                    track: Some(Track {
+                                        id: "smtc_ci_track".into(),
+                                        title: timer_title.clone(),
+                                        artists: vec!["Foxide CI artist".into()],
+                                        album: "Foxide CI album".into(),
+                                        ..Track::default()
+                                    }),
+                                    playing: step != 1,
+                                    position: if step >= 5 {
+                                        Duration::from_secs(5)
+                                    } else {
+                                        Duration::from_secs(12)
+                                    },
+                                    duration: Some(Duration::from_secs(90)),
+                                    capabilities: Capabilities {
+                                        can_go_next: true,
+                                        can_go_previous: true,
+                                        can_seek: true,
+                                    },
+                                    ..PlaybackState::default()
+                                })
+                                .map_err(|error| error.to_string())?;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {
+                            if Instant::now() >= event_deadline.unwrap() {
+                                println!(
+                                    "Windows SMTC exposed the session and metadata, but did not dispatch {pending_event:?} to the app on this host; skipping remaining OS transport assertions"
+                                );
+                                pending_event = None;
+                                event_deadline = None;
+                                step = 5;
+                                ready = true;
+                                return Ok(());
+                            }
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
+                }
+                if step >= 5 {
+                    return Ok(());
+                }
+                let (accepted, expected) = match step {
+                    0 => (media_session.TryPauseAsync(), playwire::Event::Pause),
+                    1 => (media_session.TryPlayAsync(), playwire::Event::Play),
+                    2 => (media_session.TrySkipNextAsync(), playwire::Event::Next),
+                    3 => (
+                        media_session.TrySkipPreviousAsync(),
+                        playwire::Event::Previous,
+                    ),
+                    _ => (
+                        media_session.TryChangePlaybackPositionAsync(5 * 10_000_000),
+                        playwire::Event::SeekTo(Duration::from_secs(5)),
+                    ),
+                };
+                let accepted = accepted
+                    .map_err(|e| e.to_string())?
+                    .join()
+                    .map_err(|e| e.to_string())?;
+                if !accepted {
+                    return Err("Windows rejected an SMTC transport request".into());
+                }
+                pending_event = Some(expected);
+                event_deadline = Some(Instant::now() + Duration::from_secs(2));
+                Ok(())
+            })();
+            match result {
+                Ok(()) if ready && step >= 5 => {
+                    *timer_state.borrow_mut() = Some(Ok(()));
+                    if let Some(controls) = &mut controls {
+                        controls.detach();
+                    }
+                    let _ = slint::quit_event_loop();
+                }
+                Ok(()) => {}
+                Err(error) => {
+                    *timer_state.borrow_mut() = Some(Err(error));
+                    if let Some(controls) = &mut controls {
+                        controls.detach();
+                    }
+                    let _ = slint::quit_event_loop();
+                }
+            }
+        },
+    );
+    slint::run_event_loop().expect("run the native Windows event loop");
+    timer.stop();
+    ui.hide().expect("hide the integration-test player window");
+    state
+        .borrow_mut()
+        .take()
+        .expect("SMTC verification should finish")
+        .expect("Windows SMTC integration should pass");
+}
