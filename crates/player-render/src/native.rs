@@ -1193,6 +1193,7 @@ pub struct Engine {
     pub(crate) api: Arc<Api>,
     pub(crate) ready: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
     sender: SyncSender<Request>,
     snapshot: Arc<Mutex<Snapshot>>,
     notifier: Arc<Mutex<Option<SnapshotNotifier>>>,
@@ -1229,7 +1230,7 @@ impl Engine {
         let (sender, receiver) = mpsc::sync_channel::<Request>(32);
         let (client, active, stopped, output) =
             (api.clone(), ready.clone(), stop.clone(), snapshot.clone());
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name(if thumbnail {
                 "foxide-thumbnail-engine".into()
             } else {
@@ -1420,6 +1421,7 @@ impl Engine {
             api,
             ready,
             stop,
+            worker: Some(worker),
             sender,
             snapshot,
             notifier,
@@ -1463,15 +1465,75 @@ impl Engine {
         self.snapshot.try_lock().ok().map(|s| s.clone())
     }
 }
+
+fn stop_and_join(stop: &AtomicBool, worker: &mut Option<thread::JoinHandle<()>>) {
+    stop.store(true, Ordering::Release);
+    if let Some(worker) = worker.take() {
+        let _ = worker.join();
+    }
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        stop_and_join(&self.stop, &mut self.worker);
     }
 }
 
 #[cfg(test)]
 mod snapshot_allocation_tests {
     use super::*;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Duration,
+    };
+
+    #[test]
+    fn engine_shutdown_waits_for_the_worker_to_finish() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = finished.clone();
+        let (observed_tx, observed_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            while !worker_stop.load(Ordering::Acquire) {
+                thread::yield_now();
+            }
+            observed_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            worker_finished.store(true, Ordering::Release);
+        });
+
+        let shutdown_stop = stop.clone();
+        let (returned_tx, returned_rx) = mpsc::channel();
+        let shutdown = thread::spawn(move || {
+            let mut worker = Some(worker);
+            stop_and_join(&shutdown_stop, &mut worker);
+            returned_tx.send(()).unwrap();
+        });
+
+        observed_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("shutdown should signal the worker");
+        assert!(
+            returned_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "shutdown returned while the worker still owned native state"
+        );
+        release_tx.send(()).unwrap();
+        returned_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("shutdown should return after the worker exits");
+        shutdown.join().unwrap();
+        assert!(finished.load(Ordering::Acquire));
+    }
+
     #[test]
     fn renderer_warnings_include_render_api_prefixes_and_are_bounded() {
         assert_eq!(
