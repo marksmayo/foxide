@@ -25,6 +25,18 @@ class DesktopFeatureEventsTests(unittest.TestCase):
         self.assertEqual(events['airplay_audio_receiver']['awards']['kodi'], 'gold')
         self.assertNotIn('kodi', events['airplay_video_output']['awards'])
 
+    def test_accepted_seekbar_thumbnail_behavior_awards_foxide_on_desktop(self):
+        for platform in ('windows', 'macos', 'linux'):
+            events = {event['id']: event for event in self.boards()[platform]['features']}
+            self.assertEqual(events['thumbnails']['awards']['foxide'], 'gold')
+            claim = next(c for c in self.features_claims() if c['player'] == 'foxide' and c['feature'] == 'thumbnails')
+            self.assertEqual(claim['status'], 'supported')
+            self.assertIn('https://github.com/marksmayo/foxide/pull/37', claim['sources'])
+
+    def features_claims(self):
+        catalog = json.loads((ROOT / 'benchmarks/features.json').read_text('utf-8'))
+        return catalog['claims']
+
     def test_mac_only_app_claims_never_create_windows_feature_medals(self):
         windows = self.boards()['windows']
         self.assertNotIn('infuse', {player['id'] for player in windows['players']})

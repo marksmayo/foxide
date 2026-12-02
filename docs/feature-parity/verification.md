@@ -85,3 +85,21 @@ The desktop now polls standardized gamepad events and routes D-pad focus travers
 ## WebDAV browser implementation checkpoint
 
 The desktop Media menu opens an asynchronous WebDAV browser with direct-child listings and existing playback integration. Depth-one PROPFIND replies are bounded to 2 MiB, parsed with namespace-aware XML, and filtered to same-origin children of the active collection. Parent, nested, cross-origin, query-bearing, credential-bearing, and encoded-separator links are ignored. Optional Basic credentials are not saved, are zeroized when the request ends, enter curl over bounded stdin rather than its arguments or a temporary file, and are refused over remote plain HTTP. The password field is masked and cleared when the panel closes. Tests cover an authenticated local server, request depth/body, size and cancellation limits, hostile hrefs, and a software-rendered desktop flow that loads rows and refuses an out-of-collection media URL. Hosted platform checks and interaction with a real WebDAV server remain pending; this feature stays in progress without a medal.
+
+## Windows physical interface acceptance checklist
+
+Use a local media file with visible video and, for system-media checks, title and artist metadata. Record each result as pass, fail, or blocked. Remove private file paths from any log excerpt.
+
+| Feature | Check | Result |
+|---|---|---|
+| Seek thumbnails | Hover at multiple timeline positions; preview frames update while playback stays put. Click to seek. | Pass — Windows desktop smoke on generated H.264: distinct 00:01/00:02 previews while paused at 00:03; click sought to 00:02.13 |
+| Picture in picture | Enter during playback; confirm separate always-on-top window, playback continuity, return and close behavior, focus and display movement. | Pending physical focus/multi-display acceptance |
+| System media controls | Verify title/artist, play/pause, previous/next, seek, state changes and stop in OS session. | Hosted Windows SMTC session passed; manual user-visible checks on Windows, macOS and Linux pending |
+| Trackpad/touch gestures | Check short drag threshold, horizontal seek, vertical volume, clamps and control isolation on physical hardware. | Pending physical device checks |
+| Controller navigation | Check hot-plug, focus order, confirm/back, playback controls and unsupported buttons. | Pending physical device checks |
+
+The Windows gesture smoke used a generated H.264 fixture: a 40 px horizontal drag moved playback from 0 to 2 seconds; a 40 px downward drag changed volume from 100 to 95. Injected horizontal scroll moved playback from about 2.97 to 1.97 seconds, and vertical scroll changed volume from 95 to 97.5. These results cover software event dispatch, not physical trackpad/touchscreen behavior.
+
+## Subtitle acceptance refresh on 2026-12-02
+
+PR #41 is merged with all seven hosted workflows passing on its exact head `7aae91c`. On that Windows source snapshot, 22 `player-services` tests and 33 desktop UI tests passed; one Windows user-session-only system-media test was ignored. The full default-feature workspace coverage gate passed at **92.28% lines**. Live OpenSubtitles account/provider behavior and visible playback of a downloaded subtitle against real media remain unverified, so the gap stays in progress and receives no medal.
