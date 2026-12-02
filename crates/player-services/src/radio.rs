@@ -6,6 +6,24 @@ pub const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 pub trait HttpClient: Send + Sync {
     fn get(&self, url: &Url, cancel: &AtomicBool) -> Result<Vec<u8>, String>;
 
+    fn get_local(&self, url: &Url, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+        if !crate::upnp::is_local_http(url) {
+            return Err("UPnP devices must use a local HTTP address".into());
+        }
+        self.get(url, cancel)
+    }
+
+    fn post(
+        &self,
+        _url: &Url,
+        _content_type: &str,
+        _action: &str,
+        _body: &[u8],
+        _cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        Err("This HTTP client does not support local UPnP requests".into())
+    }
+
     fn get_bounded(
         &self,
         url: &Url,

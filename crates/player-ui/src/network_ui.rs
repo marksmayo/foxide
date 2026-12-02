@@ -1,6 +1,6 @@
 //! Optional service jobs. No network work runs on the UI thread.
 use crate::UiState;
-use crate::{PlayerWindow, RadioRow, SubtitleRow, WebDavRow};
+use crate::{PlayerWindow, RadioRow, SubtitleRow, UpnpRow, WebDavRow};
 use player_services::{
     CurlClient, HttpClient, RadioDirectory, SubtitleProvider, SubtitleResult, WebDavCredentials,
     WebDavDirectory,
@@ -421,6 +421,132 @@ pub fn install_radio<C: HttpClient + 'static>(
         click_cancel,
         jobs,
     }
+}
+
+pub fn install_upnp<C: HttpClient + 'static>(ui: &PlayerWindow, client: Arc<C>) {
+    install_upnp_with_discovery(ui, client, Arc::new(player_services::upnp::discover));
+}
+
+pub fn install_upnp_with_discovery<C, F>(ui: &PlayerWindow, client: Arc<C>, discover: Arc<F>)
+where
+    C: HttpClient + 'static,
+    F: Fn(std::time::Duration) -> Result<Vec<player_services::Url>, String> + Send + Sync + 'static,
+{
+    let directory: Arc<std::sync::Mutex<Option<player_services::upnp::ContentDirectory>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let generation = Arc::new(AtomicU64::new(0));
+    let (weak, generation_state, discovery) = (ui.as_weak(), generation.clone(), discover.clone());
+    ui.on_upnp_discover(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let request = generation_state.fetch_add(1, Ordering::AcqRel) + 1;
+        ui.set_upnp_busy(true);
+        ui.set_upnp_status("Searching the local network for UPnP media servers (up to five seconds)…".into());
+        let window = weak.clone();
+        let (generations, discovery) = (generation_state.clone(), discovery.clone());
+        std::thread::spawn(move || {
+            let result = discovery(std::time::Duration::from_secs(5));
+            let _ = window.upgrade_in_event_loop(move |ui| {
+                if generations.load(Ordering::Acquire) != request { return; }
+                ui.set_upnp_busy(false);
+                match result {
+                    Ok(mut locations) if !locations.is_empty() => {
+                        let url = locations.remove(0).to_string();
+                        ui.set_upnp_device_url(url.clone().into());
+                        ui.invoke_upnp_open(url.into());
+                    }
+                    Ok(_) => ui.set_upnp_status("No local UPnP servers replied. Enter a device description URL to try manually.".into()),
+                    Err(_) => ui.set_upnp_status("UPnP discovery is unavailable on this network. Enter a local device description URL to try manually.".into()),
+                }
+            });
+        });
+    });
+    let (weak, directory_state, generation_state, http) = (
+        ui.as_weak(),
+        directory.clone(),
+        generation.clone(),
+        client.clone(),
+    );
+    ui.on_upnp_open(move |url| {
+        let Some(ui) = weak.upgrade() else { return };
+        let request = generation_state.fetch_add(1, Ordering::AcqRel) + 1;
+        ui.set_upnp_busy(true);
+        ui.set_upnp_status("Reading the device description and browsing its library…".into());
+        ui.set_upnp_items(ModelRc::new(VecModel::from(Vec::<UpnpRow>::new())));
+        if let Ok(mut active) = directory_state.lock() { *active = None; }
+        let (window, state, generations, http) = (weak.clone(), directory_state.clone(), generation_state.clone(), http.clone());
+        std::thread::spawn(move || {
+            let result = (|| {
+                let url = player_services::Url::parse(url.as_str()).map_err(|_| "Enter a valid local HTTP device description URL".to_owned())?;
+                let description = http.get_local(&url, &AtomicBool::new(false))?;
+                if description.len() > 2 * 1024 * 1024 { return Err("Device description is too large".to_owned()); }
+                let xml = std::str::from_utf8(&description).map_err(|_| "Device description is not UTF-8".to_owned())?;
+                let api = player_services::upnp::ContentDirectory::from_description(url.as_str(), xml)?;
+                let items = api.browse(http.as_ref(), "0", &AtomicBool::new(false))?;
+                Ok((api, items))
+            })();
+            let _ = window.upgrade_in_event_loop(move |ui| {
+                if generations.load(Ordering::Acquire) != request { return; }
+                ui.set_upnp_busy(false);
+                match result {
+                    Ok((api, items)) => {
+                        if let Ok(mut active) = state.lock() { *active = Some(api); }
+                        let rows = upnp_rows(items);
+                        ui.set_upnp_status(if rows.is_empty() { "The device library is empty.".into() } else { format!("{} item(s) found. Folders open in place; playable tracks open in Foxide.", rows.len()).into() });
+                        ui.set_upnp_items(ModelRc::new(VecModel::from(rows)));
+                    }
+                    Err(error) => ui.set_upnp_status(error.into()),
+                }
+            });
+        });
+    });
+    let (weak, directory_state, generation_state, http) =
+        (ui.as_weak(), directory, generation, client);
+    ui.on_upnp_browse(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        let api = directory_state.lock().ok().and_then(|value| value.clone());
+        let Some(api) = api else {
+            ui.set_upnp_status("Open a network media device first.".into());
+            return;
+        };
+        let request = generation_state.fetch_add(1, Ordering::AcqRel) + 1;
+        ui.set_upnp_busy(true);
+        ui.set_upnp_status("Browsing folder…".into());
+        let (window, generations, http) = (weak.clone(), generation_state.clone(), http.clone());
+        std::thread::spawn(move || {
+            let result = api.browse(http.as_ref(), id.as_str(), &AtomicBool::new(false));
+            let _ = window.upgrade_in_event_loop(move |ui| {
+                if generations.load(Ordering::Acquire) != request {
+                    return;
+                }
+                ui.set_upnp_busy(false);
+                match result {
+                    Ok(items) => {
+                        let rows = upnp_rows(items);
+                        ui.set_upnp_status(format!("{} item(s) in folder.", rows.len()).into());
+                        ui.set_upnp_items(ModelRc::new(VecModel::from(rows)));
+                    }
+                    Err(error) => ui.set_upnp_status(error.into()),
+                }
+            });
+        });
+    });
+}
+
+fn upnp_rows(items: Vec<player_services::upnp::MediaItem>) -> Vec<UpnpRow> {
+    items
+        .into_iter()
+        .map(|item| UpnpRow {
+            id: item.id.into(),
+            title: item.title.into(),
+            artist: item.artist.into(),
+            folder: item.is_container,
+            url: item
+                .url
+                .map(|url| url.as_str().to_owned())
+                .unwrap_or_default()
+                .into(),
+        })
+        .collect()
 }
 
 pub fn install_subtitles<C: HttpClient + 'static>(

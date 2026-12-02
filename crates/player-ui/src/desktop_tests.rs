@@ -1121,6 +1121,63 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         Arc::new(RadioFixture),
         player_services::RadioDirectory::new("https://radio.example.org").unwrap(),
     );
+    struct UpnpFixture;
+    impl player_services::HttpClient for UpnpFixture {
+        fn get(
+            &self,
+            _: &player_services::Url,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            Ok(br#"<root xmlns="urn:schemas-upnp-org:device-1-0"><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>/control</controlURL></service></serviceList></device></root>"#.to_vec())
+        }
+        fn post(
+            &self,
+            _: &player_services::Url,
+            _: &str,
+            _: &str,
+            _: &[u8],
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            Ok(br#"<s:Envelope xmlns:s="urn:s"><s:Body><u:BrowseResponse xmlns:u="urn:u"><Result>&lt;DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/"&gt;&lt;container id="albums" parentID="0"&gt;&lt;dc:title&gt;Albums&lt;/dc:title&gt;&lt;/container&gt;&lt;item id="track" parentID="0"&gt;&lt;dc:title&gt;Track&lt;/dc:title&gt;&lt;res&gt;http://192.168.1.20:8200/track.mp3&lt;/res&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;</Result></u:BrowseResponse></s:Body></s:Envelope>"#.to_vec())
+        }
+    }
+    network_ui::install_upnp_with_discovery(
+        &ui,
+        Arc::new(UpnpFixture),
+        Arc::new(|_| {
+            Ok(vec![
+                player_services::Url::parse("http://192.168.1.20:8200/device.xml").unwrap(),
+            ])
+        }),
+    );
+    ui.set_panel("upnp".into());
+    ui.invoke_upnp_open("http://192.168.1.20:8200/device.xml".into());
+    let pump_upnp = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while ui.get_upnp_busy() && std::time::Instant::now() < deadline {
+            if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+                event();
+            }
+        }
+        assert!(!ui.get_upnp_busy(), "UPnP browse must complete");
+    };
+    pump_upnp();
+    assert_eq!(ui.get_upnp_items().row_count(), 2);
+    assert!(ui.get_upnp_items().row_data(0).unwrap().folder);
+    assert_eq!(
+        ui.get_upnp_items().row_data(1).unwrap().url,
+        "http://192.168.1.20:8200/track.mp3"
+    );
+    ui.invoke_upnp_browse("albums".into());
+    pump_upnp();
+    assert_eq!(ui.get_upnp_items().row_count(), 2);
+    ui.invoke_upnp_discover();
+    pump_upnp();
+    assert_eq!(
+        ui.get_upnp_device_url(),
+        "http://192.168.1.20:8200/device.xml"
+    );
+    assert_eq!(ui.get_upnp_items().row_count(), 2);
     let pump_radio = || {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while ui.get_radio_busy() && std::time::Instant::now() < deadline {

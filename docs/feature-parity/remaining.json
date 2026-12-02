@@ -55,8 +55,8 @@
       "id": "online_subtitles",
       "name": "Search and download subtitles",
       "group": "Subtitles",
-      "stage": "queued",
-      "acceptance": "Needs provider credentials, account/rate-limit handling and subtitle download validation."
+      "stage": "in_progress",
+      "acceptance": "PR #41 is merged after all seven hosted workflows passed on exact head 7aae91c. The desktop dialog searches and downloads validated SRT/ASS/SSA/WebVTT beside current local media and attaches the selection to playback; the API key remains in session memory and transfers are bounded, cancellable, and HTTPS-only. On that exact Windows source, player-services passed 22 tests, the desktop UI passed 33 tests with one interactive-session-only test ignored, and workspace line coverage passed at 92.28%. Live OpenSubtitles account/provider behavior and visible playback against real media remain pending; no medal is claimed."
     },
     {
       "id": "youtube_urls",
@@ -97,8 +97,8 @@
       "id": "system_media_controls",
       "name": "System media-control integration",
       "group": "Interface",
-        "stage": "in_progress",
-        "acceptance": "A shared playwire adapter connects Windows SMTC, macOS Now Playing, and Linux MPRIS. The OS media session attaches as soon as the desktop engine is ready, including before a track loads; transient window readiness retries are rate-limited. Play/pause, previous/next, seek, title/artist/album, playback state, and transport capabilities use the player action path. Unit tests cover event routing, idle attachment retry policy, metadata publication, track identity, and seek behavior. A native libmpv metadata check is configured in CI but has not yet passed. Platform session interaction and user-visible behavior remain unverified; do not count this gap as closed until that evidence is recorded."
+      "stage": "in_progress",
+      "acceptance": "A shared playwire adapter connects Windows SMTC, macOS Now Playing, and Linux MPRIS. PR #43's retry-state regression and all exact-current-main hosted checks passed after the transient service recovery fix was merged at 2ea1b68. Unit tests cover retry timing, stale-session release, metadata, track identity and command routing. Manual user-visible media-session recovery after service restart on Windows, macOS and Linux remains pending; keep in progress and claim no medal."
     },
     {
       "id": "compact_music_view",
@@ -224,7 +224,7 @@
       "name": "Audio conversion or transcoding",
       "group": "Editing",
       "stage": "in_progress",
-      "acceptance": "A draft Audio menu flow is being built for local-file export to WAV PCM16 or FLAC through libmpv encoding, with a save dialog, extension checks, temporary staging, and no-clobber destination creation. Output integrity and destination safety have automated tests; native format conversion still needs the hosted libmpv encoder acceptance run. Streaming sources and formats beyond WAV/FLAC are not claimed."
+      "acceptance": "PR #35 is merged at fcb53ac with local-file WAV PCM16 and FLAC export through libmpv, source/extension validation, temporary output and no-clobber publish. All 19 applicable exact-current-main hosted checks passed, including native export acceptance on Windows, macOS and Linux; CodSpeed reported 279 unchanged benchmarks, with five optimized-out and three syscall-dominated cases excluded. Independent packaged-output inspection and real-session cancel/overwrite acceptance remain pending. No medal is claimed."
     },
     {
       "id": "cd_rip",
@@ -272,8 +272,8 @@
       "id": "upnp_browse",
       "name": "Browse UPnP / DLNA media servers",
       "group": "Network",
-      "stage": "queued",
-      "acceptance": "Needs discovery/browsing adapters, XML validation and isolated server fixtures."
+      "stage": "in_progress",
+      "acceptance": "This PR adds bounded SSDP discovery, local ContentDirectory SOAP browsing, XML/DIDL validation, same-origin playable resource filtering and a desktop browse/play panel with isolated protocol/UI fixtures. Network-device interoperability and physical desktop acceptance remain pending; no feature medal is claimed."
     },
     {
       "id": "upnp_server",
@@ -356,4 +356,3 @@
     "windows": "https://github.com/marksmayo/foxide/actions/runs/43972156451/job/133666802683"
   }
 }
-

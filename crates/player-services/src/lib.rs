@@ -30,3 +30,6 @@ pub use updates::{
 
 /// Transport-independent Cast protocol framing.
 pub mod cast_wire;
+
+/// Bounded, read-only UPnP ContentDirectory parsing and address validation.
+pub mod upnp;
