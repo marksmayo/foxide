@@ -24,6 +24,41 @@ pub trait HttpClient: Send + Sync {
         Err("This HTTP client does not support local UPnP requests".into())
     }
 
+    fn get_bounded(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        if max_bytes == 0 || max_bytes > RESPONSE_LIMIT {
+            return Err("HTTP response size limit is invalid".into());
+        }
+        let response = self.get(url, cancel)?;
+        if response.len() > max_bytes {
+            return Err("HTTP response exceeded its size limit".into());
+        }
+        Ok(response)
+    }
+
+    fn get_with_headers(
+        &self,
+        _url: &Url,
+        _headers: &[(&str, &str)],
+        _cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        Err("This HTTP client does not support authenticated requests".into())
+    }
+
+    fn post_json(
+        &self,
+        _url: &Url,
+        _headers: &[(&str, &str)],
+        _body: &[u8],
+        _cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        Err("This HTTP client does not support JSON POST requests".into())
+    }
+
     fn propfind(&self, _: &Url, _: &[u8], _: &AtomicBool) -> Result<Vec<u8>, String> {
         Err("This HTTP client does not support WebDAV browsing".into())
     }

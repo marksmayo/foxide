@@ -55,8 +55,8 @@
       "id": "online_subtitles",
       "name": "Search and download subtitles",
       "group": "Subtitles",
-      "stage": "queued",
-      "acceptance": "Needs provider credentials, account/rate-limit handling and subtitle download validation."
+      "stage": "in_progress",
+      "acceptance": "PR #41 is merged after all seven hosted workflows passed on exact head 7aae91c. The desktop dialog searches and downloads validated SRT/ASS/SSA/WebVTT beside current local media and attaches the selection to playback; the API key remains in session memory and transfers are bounded, cancellable, and HTTPS-only. On that exact Windows source, player-services passed 22 tests, the desktop UI passed 33 tests with one interactive-session-only test ignored, and workspace line coverage passed at 92.28%. Live OpenSubtitles account/provider behavior and visible playback against real media remain pending; no medal is claimed."
     },
     {
       "id": "youtube_urls",
@@ -97,8 +97,8 @@
       "id": "system_media_controls",
       "name": "System media-control integration",
       "group": "Interface",
-        "stage": "in_progress",
-        "acceptance": "A shared playwire adapter connects Windows SMTC, macOS Now Playing, and Linux MPRIS. The OS media session attaches as soon as the desktop engine is ready, including before a track loads; transient window readiness retries are rate-limited. Play/pause, previous/next, seek, title/artist/album, playback state, and transport capabilities use the player action path. Unit tests cover event routing, idle attachment retry policy, metadata publication, track identity, and seek behavior. A native libmpv metadata check is configured in CI but has not yet passed. Platform session interaction and user-visible behavior remain unverified; do not count this gap as closed until that evidence is recorded."
+      "stage": "in_progress",
+      "acceptance": "A shared playwire adapter connects Windows SMTC, macOS Now Playing, and Linux MPRIS. The OS media session attaches as soon as the desktop engine is ready, including before a track loads; transient window readiness retries are rate-limited. Play/pause, previous/next, seek, title/artist/album, playback state, and transport capabilities use the player action path. Unit tests cover event routing, idle attachment retry policy, metadata publication, track identity, and seek behavior. A native libmpv metadata check is configured in CI but has not yet passed. Platform session interaction and user-visible behavior remain unverified; do not count this gap as closed until that evidence is recorded."
     },
     {
       "id": "compact_music_view",
@@ -355,4 +355,4 @@
     "macos": "https://github.com/marksmayo/foxide/actions/runs/43972156451/job/133666803258",
     "windows": "https://github.com/marksmayo/foxide/actions/runs/43972156451/job/133666802683"
   }
-}
+}\r\n
