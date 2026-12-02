@@ -72,7 +72,7 @@ Overall feature gold counts each feature once across applicable platforms; perfo
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
 | mpv | 71 | 29 | 7 | 43 | 107 |
-| Foxide | 68 | 43 | 22 | 41 | 133 |
+| Foxide | 69 | 43 | 22 | 40 | 134 |
 | VLC | 60 | 14 | 22 | 55 | 96 |
 | IINA | 33 | 0 | 0 | 46 | 33 |
 | Infuse | 21 | 0 | 0 | 58 | 21 |
@@ -117,7 +117,7 @@ Overall feature gold counts each feature once across applicable platforms; perfo
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| Foxide | 39 | 0 | 0 | 41 | 39 |
+| Foxide | 40 | 0 | 0 | 40 | 40 |
 | mpv | 37 | 0 | 0 | 43 | 37 |
 | IINA | 33 | 0 | 0 | 46 | 33 |
 | VLC | 25 | 0 | 0 | 55 | 25 |
@@ -145,7 +145,7 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
 | mpv | 58 | 17 | 4 | 43 | 79 |
-| Foxide | 47 | 22 | 12 | 41 | 81 |
+| Foxide | 48 | 22 | 12 | 40 | 82 |
 | VLC | 39 | 2 | 13 | 55 | 54 |
 | Kodi | 20 | 0 | 0 | 60 | 20 |
 | MPC-BE | 19 | 0 | 0 | 61 | 19 |
@@ -162,29 +162,29 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 **Windows · Software decode · Foxide CLI · Hosted**
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| mpv | 9 | 4 | 1 | 14 |
-| VLC | 4 | 0 | 5 | 9 |
-| Foxide | 2 | 9 | 3 | 14 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| mpv | 9 | 4 | 1 | 0 | 14 |
+| VLC | 4 | 0 | 5 | 0 | 9 |
+| Foxide | 2 | 9 | 3 | 0 | 14 |
 
 
 **Windows · Windowed playback · Foxide Desktop · Local**
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| mpv | 7 | 6 | 1 | 14 |
-| Foxide | 4 | 6 | 4 | 14 |
-| VLC | 3 | 2 | 6 | 11 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| mpv | 7 | 6 | 1 | 0 | 14 |
+| Foxide | 4 | 6 | 4 | 0 | 14 |
+| VLC | 3 | 2 | 6 | 0 | 11 |
 
 
 **Windows · Software decode · Foxide CLI · Local**
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| VLC | 7 | 0 | 2 | 9 |
-| mpv | 5 | 7 | 2 | 14 |
-| Foxide | 2 | 7 | 5 | 14 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| VLC | 7 | 0 | 2 | 0 | 9 |
+| mpv | 5 | 7 | 2 | 0 | 14 |
+| Foxide | 2 | 7 | 5 | 0 | 14 |
 
 <details><summary>Windows feature medals — shared gold</summary>
 
@@ -201,7 +201,7 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 | Playlists | 🥇 | 🥇 | 🥇 | 🥇 | ? | ? | 🥇 | 🥇 | ? | 🥇 | 🥇 | ? | ? | ? | ? |
 | Keyboard controls | 🥇 | 🥇 | 🥇 | 🥇 | ? | 🥇 | ? | ? | ? | ? | 🥇 | 🥇 | ? | 🥇 | 🥇 |
 | Frame-accurate seeking | 🥇 | ? | 🥇 | ? | ? | ? | ? | ? | ? | ? | ? | ? | ? | ? | N/A |
-| Seekbar thumbnail previews | ? | ? | ? | ? | ? | 🥇 | 🥇 | ? | ? | ? | ? | ? | ? | ? | N/A |
+| Seekbar thumbnail previews | 🥇 | ? | ? | ? | ? | 🥇 | 🥇 | ? | ? | ? | ? | ? | ? | ? | N/A |
 | HDR video playback | 🥇 | ? | 🥇 | ? | ? | 🥇 | 🥇 | 🥇 | ? | ? | ? | ? | ? | ? | N/A |
 | HDR to SDR tone mapping | 🥇 | ? | 🥇 | ? | ? | ? | ? | 🥇 | ? | ? | ? | ? | ? | ? | N/A |
 | Audio synchronization offset | 🥇 | 🥇 | 🥇 | ? | ? | ? | 🥇 | ? | 🥇 | ? | ? | ? | 🥇 | ? | N/A |
@@ -279,7 +279,7 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| Foxide | 45 | 3 | 4 | 41 | 52 |
+| Foxide | 46 | 3 | 4 | 40 | 53 |
 | mpv | 39 | 9 | 2 | 43 | 50 |
 | IINA | 33 | 0 | 0 | 46 | 33 |
 | VLC | 28 | 2 | 3 | 55 | 33 |
@@ -293,11 +293,11 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 **macOS · Software decode · Foxide CLI · Hosted**
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| Foxide | 7 | 3 | 4 | 14 |
-| VLC | 4 | 2 | 3 | 9 |
-| mpv | 3 | 9 | 2 | 14 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| Foxide | 7 | 3 | 4 | 0 | 14 |
+| VLC | 4 | 2 | 3 | 0 | 9 |
+| mpv | 3 | 9 | 2 | 0 | 14 |
 
 <details><summary>macOS feature medals — shared gold</summary>
 
@@ -315,7 +315,7 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 | Playlists | 🥇 | 🥇 | 🥇 | ? | ? | ? | ? | ? | ? | 🥇 | ? |
 | Keyboard controls | 🥇 | 🥇 | 🥇 | ? | 🥇 | ? | 🥇 | 🥇 | ? | 🥇 | ? |
 | Frame-accurate seeking | 🥇 | ? | 🥇 | ? | ? | ? | ? | N/A | ? | 🥇 | ? |
-| Seekbar thumbnail previews | ? | ? | ? | ? | ? | ? | ? | N/A | ? | 🥇 | ? |
+| Seekbar thumbnail previews | 🥇 | ? | ? | ? | ? | ? | ? | N/A | ? | 🥇 | ? |
 | HDR video playback | 🥇 | ? | 🥇 | ? | ? | ? | ? | N/A | 🥇 | 🥇 | ? |
 | HDR to SDR tone mapping | 🥇 | ? | 🥇 | ? | ? | ? | ? | N/A | ? | 🥇 | ? |
 | Audio synchronization offset | 🥇 | 🥇 | 🥇 | 🥇 | ? | 🥇 | ? | N/A | ? | 🥇 | ? |
@@ -393,7 +393,7 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| Foxide | 51 | 18 | 6 | 41 | 75 |
+| Foxide | 52 | 18 | 6 | 40 | 76 |
 | mpv | 45 | 3 | 1 | 43 | 49 |
 | VLC | 40 | 10 | 6 | 55 | 56 |
 | Kodi | 18 | 0 | 0 | 60 | 18 |
@@ -403,20 +403,20 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 **Linux · Native UI actions · default application windows · Hosted**
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| VLC | 14 | 10 | 0 | 24 |
-| Foxide | 12 | 8 | 4 | 24 |
-| SMPlayer | 4 | 2 | 6 | 12 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| VLC | 14 | 10 | 0 | 0 | 24 |
+| Foxide | 12 | 8 | 4 | 0 | 24 |
+| SMPlayer | 4 | 2 | 6 | 0 | 12 |
 
 
 **Linux · Software decode · Foxide CLI · Hosted**
 
-| Player | 🥇 | 🥈 | 🥉 | Total |
-|---|---:|---:|---:|---:|
-| mpv | 10 | 3 | 1 | 14 |
-| VLC | 3 | 0 | 6 | 9 |
-| Foxide | 2 | 10 | 2 | 14 |
+| Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
+|---|---:|---:|---:|---:|---:|
+| mpv | 10 | 3 | 1 | 0 | 14 |
+| VLC | 3 | 0 | 6 | 0 | 9 |
+| Foxide | 2 | 10 | 2 | 0 | 14 |
 
 <details><summary>Linux feature medals — shared gold</summary>
 
@@ -433,7 +433,7 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 | Playlists | 🥇 | 🥇 | 🥇 | ? | ? | ? | ? |
 | Keyboard controls | 🥇 | 🥇 | 🥇 | ? | 🥇 | ? | 🥇 |
 | Frame-accurate seeking | 🥇 | ? | 🥇 | ? | ? | ? | ? |
-| Seekbar thumbnail previews | ? | ? | ? | ? | ? | ? | ? |
+| Seekbar thumbnail previews | 🥇 | ? | ? | ? | ? | ? | ? |
 | HDR video playback | 🥇 | ? | 🥇 | ? | ? | ? | ? |
 | HDR to SDR tone mapping | 🥇 | ? | 🥇 | ? | ? | ? | ? |
 | Audio synchronization offset | 🥇 | 🥇 | 🥇 | 🥇 | ? | 🥇 | ? |

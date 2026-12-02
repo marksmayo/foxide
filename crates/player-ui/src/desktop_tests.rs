@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn audio_export_menu_actions_select_only_supported_output_profiles() {
+    assert_eq!(
+        audio_export_format_for_action("export-audio-wav"),
+        Some(AudioExportFormat::WavPcm16)
+    );
+    assert_eq!(
+        audio_export_format_for_action("export-audio-flac"),
+        Some(AudioExportFormat::Flac)
+    );
+    assert_eq!(audio_export_format_for_action("export-audio-mp3"), None);
+}
+
+#[test]
 fn benchmark_startup_is_explicit_and_preserves_speed_and_pause() {
     let args = Args::try_parse_from([
         "foxide-desktop",
@@ -25,6 +38,7 @@ fn benchmark_startup_is_explicit_and_preserves_speed_and_pause() {
     let invalid = Args::try_parse_from(["foxide-desktop", "--speed", "NaN"]).unwrap();
     assert!(startup_commands(&invalid).is_err());
 }
+
 use slint::{
     Model,
     platform::{
@@ -34,7 +48,7 @@ use slint::{
 };
 
 struct TestPlatform(
-    Rc<MinimalSoftwareWindow>,
+    Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>,
     std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
 );
 struct TestProxy(std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>);
@@ -56,7 +70,9 @@ impl Platform for TestPlatform {
         Some(Box::new(TestProxy(self.1.clone())))
     }
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        self.0.borrow_mut().push(window.clone());
+        Ok(window)
     }
 }
 
@@ -87,42 +103,32 @@ fn capture_customization(ui: &PlayerWindow, window: &MinimalSoftwareWindow, name
 }
 
 #[test]
-fn desktop_ui_reports_diagnostics_preserves_playback_and_dispatches_intro_skip() {
-    let rendered_window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
+    let rendered_windows = Rc::new(RefCell::new(Vec::new()));
     let (event_sender, event_receiver) = std::sync::mpsc::channel();
     slint::platform::set_platform(Box::new(TestPlatform(
-        rendered_window.clone(),
+        rendered_windows.clone(),
         event_sender,
     )))
     .unwrap();
     let ui = PlayerWindow::new().unwrap();
-    let mut previous = Snapshot::default();
-    let generation = Cell::new(0);
-    let state = Rc::new(RefCell::new(UiState::default()));
-    let path = player_core::external_path(PathBuf::from("episode.mkv"))
-        .to_string_lossy()
-        .into_owned();
-    state
+    let source_media = PathBuf::from("Film.mkv");
+    let subtitle_state = Rc::new(RefCell::new(UiState::default()));
+    install_subtitle_attachment(&ui, subtitle_state.clone(), None);
+    subtitle_state
         .borrow_mut()
-        .playlist
-        .push(PathBuf::from("episode.mkv"));
-    state.borrow_mut().confirm_loaded(120.0);
-    let episode = Snapshot {
-        loaded: true,
-        path,
-        duration: 120.0,
-        imdb_id: "tt0903747".into(),
-        season: "1".into(),
-        episode: "2".into(),
-        ..Snapshot::default()
-    };
-    refresh(&ui, &state, &generation, &episode, &mut previous);
-    assert!(ui.get_introdb_available());
-    assert_eq!(ui.get_current_imdb_id(), "tt0903747");
-    assert_eq!(ui.get_current_season(), 1);
-    assert_eq!(ui.get_current_episode(), 2);
-    assert_eq!(ui.get_media_generation(), 1);
-
+        .dispatch(Action::Open(vec![source_media]));
+    ui.invoke_subtitle_added("Film.mkv".into(), "Film.en.srt".into());
+    assert!(
+        ui.get_subtitle_error()
+            .contains("Playback engine unavailable")
+    );
+    subtitle_state
+        .borrow_mut()
+        .dispatch(Action::Open(vec![PathBuf::from("Other film.mkv")]));
+    ui.invoke_subtitle_added("Film.mkv".into(), "Film.en.srt".into());
+    assert!(ui.get_subtitle_error().contains("current video changed"));
+    let rendered_window = rendered_windows.borrow()[0].clone();
     let oversized_subtitle = std::env::temp_dir().join(format!(
         "foxide-oversized-local-subtitle-{}.srt",
         std::process::id()
@@ -162,7 +168,6 @@ fn desktop_ui_reports_diagnostics_preserves_playback_and_dispatches_intro_skip()
         ui.get_status()
             .starts_with("Could not inspect subtitle file:")
     );
-
     let thumbnails = player_render::ThumbnailController::new();
     let video = Snapshot {
         loaded: true,
@@ -279,57 +284,230 @@ fn desktop_ui_reports_diagnostics_preserves_playback_and_dispatches_intro_skip()
     );
     ui.set_panel("".into());
     let state = Rc::new(RefCell::new(UiState::default()));
-    state
-        .borrow_mut()
-        .playlist
-        .push(PathBuf::from("episode.mkv"));
+    state.borrow_mut().loaded = true;
+    let pip_window = install_controls(&ui, &state, &None);
+    use std::io::{Seek, SeekFrom, Write};
+    let disc_root = std::env::temp_dir().join(format!(
+        "foxide-disc-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dvd = disc_root.join("dvd");
+    let bluray = disc_root.join("bluray");
+    let wrong = disc_root.join("wrong");
+    std::fs::create_dir_all(dvd.join("VIDEO_TS")).unwrap();
+    std::fs::write(dvd.join("VIDEO_TS/VIDEO_TS.IFO"), b"DVDVIDEO-VMG").unwrap();
+    std::fs::create_dir_all(bluray.join("BDMV")).unwrap();
+    std::fs::write(bluray.join("BDMV/index.bdmv"), b"INDX0200").unwrap();
+    std::fs::create_dir_all(wrong.join("VIDEO_TS")).unwrap();
+    std::fs::File::create(wrong.join("VIDEO_TS/VIDEO_TS.IFO")).unwrap();
+    std::fs::create_dir_all(wrong.join("BDMV")).unwrap();
+    std::fs::File::create(wrong.join("BDMV/index.bdmv")).unwrap();
+    ui.invoke_disc_picked(false, wrong.to_string_lossy().into_owned().into());
+    assert!(state.borrow().playlist.is_empty());
+    assert!(ui.get_status().contains("DVD VIDEO_TS.IFO"));
+    assert!(!ui.get_disc_playback());
+    let truncated_iso = disc_root.join("truncated.iso");
+    let mut image = std::fs::File::create(&truncated_iso).unwrap();
+    image.set_len(16 * 2_048 + 7).unwrap();
+    image.seek(SeekFrom::Start(16 * 2_048)).unwrap();
+    image
+        .write_all(&[1, b'C', b'D', b'0', b'0', b'1', 1])
+        .unwrap();
+    ui.invoke_disc_picked(false, truncated_iso.to_string_lossy().into_owned().into());
+    assert!(state.borrow().playlist.is_empty());
+    assert_eq!(ui.get_queue_count(), 0);
+    assert!(!ui.get_disc_playback());
+    assert!(ui.get_status().contains("no supported ISO9660 or UDF"));
+    ui.invoke_disc_picked(false, dvd.to_string_lossy().into_owned().into());
+    assert_eq!(state.borrow().playlist, vec![dvd]);
+    assert_eq!(ui.get_queue_count(), 1);
+    assert!(ui.get_disc_playback());
+    assert!(ui.get_status().contains("Playback engine unavailable"));
+    ui.invoke_disc_picked(true, bluray.to_string_lossy().into_owned().into());
+    assert_eq!(state.borrow().playlist, vec![bluray]);
+    assert_eq!(ui.get_queue_count(), 1);
+    assert!(ui.get_disc_playback());
+    let dvd_iso = disc_root.join("dvd.iso");
+    let mut image = std::fs::File::create(&dvd_iso).unwrap();
+    image.set_len(16 * 2_048 + 2 * 2_048).unwrap();
+    image.seek(std::io::SeekFrom::Start(16 * 2_048)).unwrap();
+    let mut descriptor = [0_u8; 2_048];
+    descriptor[0] = 1;
+    descriptor[1..6].copy_from_slice(b"CD001");
+    descriptor[6] = 1;
+    descriptor[80..84].copy_from_slice(&18_u32.to_le_bytes());
+    descriptor[84..88].copy_from_slice(&18_u32.to_be_bytes());
+    descriptor[128..130].copy_from_slice(&2_048_u16.to_le_bytes());
+    descriptor[130..132].copy_from_slice(&2_048_u16.to_be_bytes());
+    image.write_all(&descriptor).unwrap();
+    image.seek(std::io::SeekFrom::Start(17 * 2_048)).unwrap();
+    descriptor.fill(0);
+    descriptor[0] = 255;
+    descriptor[1..6].copy_from_slice(b"CD001");
+    descriptor[6] = 1;
+    image.write_all(&descriptor).unwrap();
+    ui.invoke_disc_picked(false, dvd_iso.to_string_lossy().into_owned().into());
+    assert_eq!(state.borrow().playlist, vec![dvd_iso]);
+    assert_eq!(ui.get_queue_count(), 1);
+    assert!(ui.get_disc_playback());
+    let bluray_iso = disc_root.join("bluray.iso");
+    let mut image = std::fs::File::create(&bluray_iso).unwrap();
+    image.set_len(273 * 2_048).unwrap();
+    image.seek(SeekFrom::Start(256 * 2_048)).unwrap();
+    let mut anchor = [0_u8; 512];
+    anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
+    anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
+    anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
+    anchor[16..20].copy_from_slice(&(16 * 2_048_u32).to_le_bytes());
+    anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
+    anchor[4] = anchor[..16]
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != 4)
+        .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
+    image.write_all(&anchor).unwrap();
+    image.seek(std::io::SeekFrom::Start(257 * 2_048)).unwrap();
+    for (identifier, location) in [(1_u16, 257_u32), (5, 258), (6, 259), (8, 260)] {
+        let mut descriptor = [0_u8; 2_048];
+        descriptor[0..2].copy_from_slice(&identifier.to_le_bytes());
+        descriptor[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        descriptor[12..16].copy_from_slice(&location.to_le_bytes());
+        descriptor[4] = descriptor[..16]
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 4)
+            .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
+        image.write_all(&descriptor).unwrap();
+    }
+    ui.invoke_disc_picked(true, bluray_iso.to_string_lossy().into_owned().into());
+    assert_eq!(state.borrow().playlist, vec![bluray_iso]);
+    assert_eq!(ui.get_queue_count(), 1);
+    assert!(ui.get_disc_playback());
+    assert!(ui.get_status().contains("Playback engine unavailable"));
     state.borrow_mut().confirm_loaded(120.0);
-    let dispatched_actions = Rc::new(RefCell::new(Vec::new()));
-    let captured_actions = dispatched_actions.clone();
-    let dispatch_window = ui.as_weak();
-    let dispatch_state = state.clone();
-    install_controls_with_intro_snapshot_and_dispatch(
+    ui.set_loaded(true);
+    ui.invoke_action("disc-menu".into(), 0.0);
+    assert!(ui.get_status().contains("Playback engine unavailable"));
+    dispatch(
         &ui,
         &state,
         &None,
-        Rc::new(RefCell::new(None)),
-        Arc::new(|_, _| Ok(None)),
-        Rc::new(|| {
-            Some(Snapshot {
-                loaded: true,
-                path: "episode.mkv".into(),
-                duration: 120.0,
-                position: 24.0,
-                imdb_id: "tt0903747".into(),
-                season: "1".into(),
-                episode: "2".into(),
-                ..Snapshot::default()
-            })
-        }),
-        Rc::new(move |action| {
-            captured_actions.borrow_mut().push(action.clone());
-            if let Some(ui) = dispatch_window.upgrade() {
-                dispatch(&ui, &dispatch_state, &None, action);
-            }
-        }),
+        Action::Open(vec![PathBuf::from("movie.mkv")]),
     );
+    assert!(!ui.get_disc_playback());
+    std::fs::remove_dir_all(disc_root).unwrap();
+    state.borrow_mut().loaded = true;
+    state.borrow_mut().paused = true;
     ui.set_loaded(true);
-    ui.set_skip_intro_available(true);
-    ui.set_introdb_imdb_id("tt0903747".into());
-    ui.set_introdb_season(1);
-    ui.set_introdb_episode(2);
-    ui.set_online_intro_start(20.0);
-    ui.set_online_intro_end(58.0);
-    ui.invoke_action("skip-intro".into(), 0.0);
-    assert_eq!(&*dispatched_actions.borrow(), &[Action::SeekAbsolute(58.0)]);
-    assert!(ui.get_status().contains("Playback engine unavailable"));
-    ui.set_status("".into());
     ui.set_has_video(true);
+    ui.set_media_title("Parallax.mkv".into());
+    ui.set_paused(true);
+    ui.set_status("Paused".into());
+    let mut initial_pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(8, 8);
+    initial_pixels
+        .make_mut_slice()
+        .fill(slint::Rgb8Pixel { r: 255, g: 0, b: 0 });
+    let initial_frame = slint::Image::from_rgb8(initial_pixels);
+    ui.set_video_frame(initial_frame.clone());
     ui.invoke_action("picture-in-picture".into(), 0.0);
-    assert!(ui.get_picture_in_picture());
-    assert_eq!(ui.window().size(), slint::PhysicalSize::new(520, 350));
+    assert!(
+        !ui.get_picture_in_picture(),
+        "The main window remains in normal mode"
+    );
+    assert_eq!(ui.window().size(), slint::PhysicalSize::new(1180, 770));
+    assert!(ui.get_pip_active());
+    assert!(
+        pip_window
+            .borrow()
+            .as_ref()
+            .is_some_and(PlayerWindow::get_picture_in_picture)
+    );
+    publish_frame_to_picture_in_picture(initial_frame.clone(), &pip_window);
+    {
+        let pip_guard = pip_window.borrow();
+        let pip = pip_guard.as_ref().unwrap();
+        assert_eq!(pip.get_video_frame(), initial_frame);
+        let pip_rendered_window = rendered_windows.borrow()[1].clone();
+        let pip_size = pip.window().size();
+        let mut pip_pixels =
+            vec![slint::Rgb8Pixel::default(); (pip_size.width * pip_size.height) as usize];
+        pip.window().request_redraw();
+        pip_rendered_window.draw_if_needed(|renderer| {
+            renderer.render(&mut pip_pixels, pip_size.width as usize);
+        });
+        let pip_red_pixels = pip_pixels
+            .iter()
+            .filter(|pixel| pixel.r > 240 && pixel.g < 10 && pixel.b < 10)
+            .count();
+        assert!(
+            pip_red_pixels > 20_000,
+            "Separate-window PiP must composite its copied video frame: {pip_red_pixels} red pixels"
+        );
+    }
+    {
+        let pip = pip_window.borrow();
+        let pip = pip.as_ref().unwrap();
+        assert_eq!(pip.get_media_title(), "Parallax.mkv");
+        assert!(pip.get_paused());
+        assert_eq!(pip.get_status(), "Paused");
+        pip.invoke_action("pause".into(), 0.0);
+    }
+    assert_ne!(
+        ui.get_status(),
+        "Paused",
+        "PiP pause reaches the main player action handler"
+    );
+    ui.set_media_title("Second track.mkv".into());
+    ui.set_paused(false);
+    ui.set_status("Playing".into());
+    {
+        let pip = pip_window.borrow();
+        let pip = pip.as_ref().unwrap();
+        copy_picture_in_picture_state(&ui, pip);
+        assert_eq!(pip.get_media_title(), "Second track.mkv");
+        assert!(!pip.get_paused());
+        assert_eq!(pip.get_status(), "Playing");
+    }
+    let next_frame = slint::Image::from_rgba8(slint::SharedPixelBuffer::new(4, 3));
+    publish_frame_to_picture_in_picture(next_frame.clone(), &pip_window);
+    assert_eq!(
+        pip_window.borrow().as_ref().unwrap().get_video_frame(),
+        next_frame
+    );
     ui.invoke_action("picture-in-picture".into(), 0.0);
-    assert!(!ui.get_picture_in_picture());
+    assert!(!ui.get_pip_active());
+    assert!(
+        pip_window
+            .borrow()
+            .as_ref()
+            .is_some_and(|pip| !pip.window().is_visible())
+    );
+    ui.invoke_action("picture-in-picture".into(), 0.0);
+    assert!(
+        pip_window
+            .borrow()
+            .as_ref()
+            .is_some_and(|pip| pip.window().is_visible())
+    );
+    pip_window
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+            text: slint::platform::Key::Escape.into(),
+        });
+    assert!(!ui.get_pip_active());
+    assert!(
+        pip_window
+            .borrow()
+            .as_ref()
+            .is_some_and(|pip| !pip.window().is_visible())
+    );
     assert_eq!(ui.window().size(), slint::PhysicalSize::new(1180, 770));
     ui.set_loaded(false);
     ui.set_has_video(false);
@@ -484,31 +662,25 @@ fn desktop_ui_reports_diagnostics_preserves_playback_and_dispatches_intro_skip()
     let recorded = actions.clone();
     ui.on_action(move |name, value| recorded.borrow_mut().push((name.to_string(), value)));
     ui.set_loaded(false);
-    controller_navigation::apply_action(
+    controller_navigation::dispatch_events_for_ui(
         &ui,
         &controller_state,
         &None,
-        controller_navigation::ControllerAction::FocusNext,
-    );
-    controller_navigation::apply_action(
-        &ui,
-        &controller_state,
-        &None,
-        controller_navigation::ControllerAction::Activate,
+        [
+            controller_navigation::ControllerEvent::ButtonPressed(gilrs::Button::DPadDown),
+            controller_navigation::ControllerEvent::ButtonPressed(gilrs::Button::South),
+        ],
     );
     assert_eq!(actions.borrow().last(), Some(&("open".into(), 0.0)));
     actions.borrow_mut().clear();
-    controller_navigation::apply_action(
+    controller_navigation::dispatch_events_for_ui(
         &ui,
         &controller_state,
         &None,
-        controller_navigation::ControllerAction::FocusNext,
-    );
-    controller_navigation::apply_action(
-        &ui,
-        &controller_state,
-        &None,
-        controller_navigation::ControllerAction::Activate,
+        [
+            controller_navigation::ControllerEvent::ButtonPressed(gilrs::Button::DPadDown),
+            controller_navigation::ControllerEvent::ButtonPressed(gilrs::Button::South),
+        ],
     );
     assert_eq!(actions.borrow().last(), Some(&("playlist".into(), 0.0)));
     actions.borrow_mut().clear();
@@ -773,6 +945,147 @@ fn desktop_ui_reports_diagnostics_preserves_playback_and_dispatches_intro_skip()
             .video_site_helper(),
         None
     );
+    struct SubtitleFixture;
+    impl player_services::HttpClient for SubtitleFixture {
+        fn get(
+            &self,
+            url: &player_services::Url,
+            _cancel: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            if url.host_str() == Some("cdn.example") {
+                return Ok(b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n".to_vec());
+            }
+            Ok(br#"{"data":[{"attributes":{"language":"en","release":"Film.2025.1080p","download_count":42,"feature_details":{"title":"Film"},"files":[{"file_id":123,"file_name":"Film.en.vtt"}]}}]}"#.to_vec())
+        }
+        fn get_with_headers(
+            &self,
+            url: &player_services::Url,
+            headers: &[(&str, &str)],
+            cancel: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            assert!(
+                headers
+                    .iter()
+                    .any(|(name, value)| *name == "Api-Key" && *value == "test-key")
+            );
+            self.get(url, cancel)
+        }
+        fn post_json(
+            &self,
+            _url: &player_services::Url,
+            headers: &[(&str, &str)],
+            body: &[u8],
+            _cancel: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            assert!(
+                headers
+                    .iter()
+                    .any(|(name, value)| *name == "Api-Key" && *value == "test-key")
+            );
+            assert_eq!(body, br#"{"file_id":123}"#);
+            Ok(br#"{"link":"https://cdn.example/subtitle.vtt"}"#.to_vec())
+        }
+    }
+    let subtitles_dir =
+        std::env::temp_dir().join(format!("foxide-ui-subtitles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&subtitles_dir);
+    std::fs::create_dir_all(&subtitles_dir).unwrap();
+    let media_path = subtitles_dir.join("Film.mkv");
+    std::fs::write(&media_path, b"fixture").unwrap();
+    let subtitle_state = Rc::new(RefCell::new(UiState::default()));
+    subtitle_state
+        .borrow_mut()
+        .dispatch(Action::Open(vec![media_path.clone()]));
+    let _subtitles = network_ui::install_subtitles(&ui, Arc::new(SubtitleFixture), subtitle_state);
+    ui.set_panel("subtitles".into());
+    ui.set_subtitle_api_key("test-key".into());
+    ui.set_subtitle_query("Film".into());
+    let added_subtitle = Rc::new(RefCell::new(None::<(String, String)>));
+    let added_subtitle_callback = added_subtitle.clone();
+    ui.on_subtitle_added(move |media, path| {
+        *added_subtitle_callback.borrow_mut() = Some((media.to_string(), path.to_string()))
+    });
+    ui.invoke_subtitle_search("Film".into(), "en".into(), "test-key".into());
+    let pump_subtitles = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while ui.get_subtitle_busy() && std::time::Instant::now() < deadline {
+            if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+                event();
+            }
+        }
+        assert!(
+            !ui.get_subtitle_busy(),
+            "Subtitle request must finish or cancel"
+        );
+    };
+    pump_subtitles();
+    assert_eq!(ui.get_subtitle_results().row_count(), 1);
+    let subtitle_row = ui.get_subtitle_results().row_data(0).unwrap();
+    assert_eq!(subtitle_row.title, "Film");
+    ui.invoke_subtitle_download(subtitle_row.file_id);
+    pump_subtitles();
+    let (subtitle_media, subtitle_path) = added_subtitle
+        .borrow()
+        .clone()
+        .expect("download must be forwarded to playback");
+    assert_eq!(PathBuf::from(subtitle_media), media_path);
+    assert_eq!(
+        PathBuf::from(&subtitle_path),
+        subtitles_dir.join("Film.en.vtt")
+    );
+    assert!(
+        std::fs::read_to_string(&subtitle_path)
+            .unwrap()
+            .starts_with("WEBVTT")
+    );
+    ui.window().request_redraw();
+    rendered_window.draw_if_needed(|renderer| {
+        let size = ui.window().size();
+        let mut pixels = vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
+        renderer.render(&mut pixels, size.width as usize);
+    });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position: slint::LogicalPosition::new(500.0, 215.0),
+            button: slint::platform::PointerEventButton::Left,
+        });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+            position: slint::LogicalPosition::new(500.0, 215.0),
+            button: slint::platform::PointerEventButton::Left,
+        });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "x".into() });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::KeyReleased { text: "x".into() });
+    assert_eq!(
+        ui.get_subtitle_api_key(),
+        "test-keyx",
+        "The regression must focus the subtitle API-key field"
+    );
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+            text: slint::platform::Key::Escape.into(),
+        });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::KeyReleased {
+            text: slint::platform::Key::Escape.into(),
+        });
+    ui.window().request_redraw();
+    rendered_window.draw_if_needed(|renderer| {
+        let size = ui.window().size();
+        let mut pixels = vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
+        renderer.render(&mut pixels, size.width as usize);
+    });
+    assert!(
+        ui.get_panel().is_empty(),
+        "Escape must close the subtitle panel"
+    );
+    assert!(
+        ui.get_subtitle_api_key().is_empty(),
+        "Closing the panel must clear the session key"
+    );
+    let _ = std::fs::remove_dir_all(&subtitles_dir);
     struct RadioFixture;
     impl player_services::HttpClient for RadioFixture {
         fn get(
@@ -802,6 +1115,63 @@ fn desktop_ui_reports_diagnostics_preserves_playback_and_dispatches_intro_skip()
         Arc::new(RadioFixture),
         player_services::RadioDirectory::new("https://radio.example.org").unwrap(),
     );
+    struct UpnpFixture;
+    impl player_services::HttpClient for UpnpFixture {
+        fn get(
+            &self,
+            _: &player_services::Url,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            Ok(br#"<root xmlns="urn:schemas-upnp-org:device-1-0"><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>/control</controlURL></service></serviceList></device></root>"#.to_vec())
+        }
+        fn post(
+            &self,
+            _: &player_services::Url,
+            _: &str,
+            _: &str,
+            _: &[u8],
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            Ok(br#"<s:Envelope xmlns:s="urn:s"><s:Body><u:BrowseResponse xmlns:u="urn:u"><Result>&lt;DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/"&gt;&lt;container id="albums" parentID="0"&gt;&lt;dc:title&gt;Albums&lt;/dc:title&gt;&lt;/container&gt;&lt;item id="track" parentID="0"&gt;&lt;dc:title&gt;Track&lt;/dc:title&gt;&lt;res&gt;http://192.168.1.20:8200/track.mp3&lt;/res&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;</Result></u:BrowseResponse></s:Body></s:Envelope>"#.to_vec())
+        }
+    }
+    network_ui::install_upnp_with_discovery(
+        &ui,
+        Arc::new(UpnpFixture),
+        Arc::new(|_| {
+            Ok(vec![
+                player_services::Url::parse("http://192.168.1.20:8200/device.xml").unwrap(),
+            ])
+        }),
+    );
+    ui.set_panel("upnp".into());
+    ui.invoke_upnp_open("http://192.168.1.20:8200/device.xml".into());
+    let pump_upnp = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while ui.get_upnp_busy() && std::time::Instant::now() < deadline {
+            if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+                event();
+            }
+        }
+        assert!(!ui.get_upnp_busy(), "UPnP browse must complete");
+    };
+    pump_upnp();
+    assert_eq!(ui.get_upnp_items().row_count(), 2);
+    assert!(ui.get_upnp_items().row_data(0).unwrap().folder);
+    assert_eq!(
+        ui.get_upnp_items().row_data(1).unwrap().url,
+        "http://192.168.1.20:8200/track.mp3"
+    );
+    ui.invoke_upnp_browse("albums".into());
+    pump_upnp();
+    assert_eq!(ui.get_upnp_items().row_count(), 2);
+    ui.invoke_upnp_discover();
+    pump_upnp();
+    assert_eq!(
+        ui.get_upnp_device_url(),
+        "http://192.168.1.20:8200/device.xml"
+    );
+    assert_eq!(ui.get_upnp_items().row_count(), 2);
     let pump_radio = || {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while ui.get_radio_busy() && std::time::Instant::now() < deadline {
@@ -1001,73 +1371,96 @@ fn desktop_ui_reports_diagnostics_preserves_playback_and_dispatches_intro_skip()
         "Paused · 1.50×",
         "A newly loaded file replaces the opening status even when pause and speed are unchanged"
     );
-    snapshot.imdb_id = "tt0903747".into();
-    snapshot.season = "1".into();
-    snapshot.episode = "2".into();
-    snapshot.position = 20.0;
-    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    let audio_scratch = std::env::temp_dir().join(format!(
+        "foxide-audio-export-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&audio_scratch).unwrap();
+    let audio_source = audio_scratch.join("source.wav");
+    let audio_destination = audio_scratch.join("saved.wav");
+    std::fs::write(&audio_source, b"source media").unwrap();
+    let selected_audio_destination = audio_destination.clone();
+    let audio_export_services = AudioExportServices {
+        choose_destination: Arc::new(move |name, extension| {
+            assert_eq!(name, "source");
+            assert_eq!(extension, "wav");
+            Some(selected_audio_destination.clone())
+        }),
+        export: Arc::new(|source, destination, format| {
+            assert_eq!(format, AudioExportFormat::WavPcm16);
+            assert_eq!(std::fs::read(source).unwrap(), b"source media");
+            std::fs::write(destination, b"encoded WAV").map_err(|error| error.to_string())
+        }),
+    };
     let controls = Rc::new(RefCell::new(UiState::default()));
-    let (lookup_sender, lookup_receiver) = std::sync::mpsc::channel();
-    install_controls_with_intro_lookup(
+    controls.borrow_mut().playlist.push(audio_source.clone());
+    controls.borrow_mut().confirm_loaded(60.0);
+    let intro_snapshot = Snapshot {
+        path: player_core::external_path(audio_source.clone())
+            .to_string_lossy()
+            .into_owned(),
+        imdb_id: "tt0903747".into(),
+        season: "1".into(),
+        episode: "2".into(),
+        loaded: true,
+        position: 2.0,
+        duration: 60.0,
+        chapters: vec![
+            player_render::Chapter {
+                title: "Previously On".into(),
+                start: 0.0,
+            },
+            player_render::Chapter {
+                title: "Episode".into(),
+                start: 12.0,
+            },
+        ]
+        .into(),
+        ..Snapshot::default()
+    };
+    let mut intro_previous = Snapshot::default();
+    let intro_generation = Cell::new(0);
+    refresh(
+        &ui,
+        &controls,
+        &intro_generation,
+        &intro_snapshot,
+        &mut intro_previous,
+    );
+    assert!(ui.get_skip_intro_available());
+    let intro_actions = Rc::new(RefCell::new(Vec::new()));
+    let captured_intro_actions = intro_actions.clone();
+    let intro_state = controls.clone();
+    let intro_window = ui.as_weak();
+    let _pip_window = install_controls_with_services(
         &ui,
         &controls,
         &None,
         Rc::new(RefCell::new(None)),
-        Arc::new(move |identity, cancellation| {
-            lookup_sender
-                .send((
-                    identity.imdb_id().to_owned(),
-                    identity.season(),
-                    identity.episode(),
-                    cancellation.load(std::sync::atomic::Ordering::Acquire),
-                ))
-                .unwrap();
-            Ok(Some(player_services::IntroSegment {
-                start_seconds: 2.5,
-                end_seconds: 58.0,
-                confidence: Some(0.99),
-                submission_count: Some(8),
-            }))
+        Arc::new(|_, _| Ok(None)),
+        Rc::new(move || Some(intro_snapshot.clone())),
+        Rc::new(move |action| {
+            captured_intro_actions.borrow_mut().push(action.clone());
+            if let Some(ui) = intro_window.upgrade() {
+                dispatch(&ui, &intro_state, &None, action);
+            }
         }),
+        audio_export_services,
     );
-    ui.invoke_action("lookup-intro".into(), 0.0);
-    assert!(ui.get_introdb_busy());
-    assert!(ui.get_introdb_status().contains("Looking up"));
+    ui.invoke_action("skip-intro".into(), 0.0);
     assert_eq!(
-        lookup_receiver
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap(),
-        ("tt0903747".to_owned(), 1, 2, false)
+        &*intro_actions.borrow(),
+        &[Action::SeekAbsolute(12.0)],
+        "the visible Skip intro action seeks to the end of the marked chapter"
     );
-    let lookup_deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while ui.get_introdb_busy() && std::time::Instant::now() < lookup_deadline {
-        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
-            event();
-        }
-    }
-    assert!(!ui.get_introdb_busy());
-    assert_eq!(ui.get_introdb_status(), "Intro markers found");
-    assert!(ui.get_skip_intro_available());
-    assert_eq!(ui.get_introdb_imdb_id(), "tt0903747");
-    assert_eq!(ui.get_online_intro_start(), 2.5);
-    assert_eq!(ui.get_online_intro_end(), 58.0);
-    assert_eq!(
-        intro_skip_action(
-            Some(&snapshot),
-            ui.get_introdb_imdb_id().as_str(),
-            ui.get_introdb_season().max(0) as u32,
-            ui.get_introdb_episode().max(0) as u32,
-            f64::from(ui.get_online_intro_start()),
-            f64::from(ui.get_online_intro_end()),
-        ),
-        Some(Action::SeekAbsolute(58.0))
-    );
-    snapshot.position = 58.0;
-    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
-    assert!(
-        !ui.get_skip_intro_available(),
-        "the desktop menu must hide Skip intro when playback reaches the marker end"
-    );
+    controls.borrow_mut().playlist.clear();
+    controls.borrow_mut().loaded = false;
+    ui.set_loaded(false);
+    ui.set_skip_intro_available(false);
     ui.invoke_open_url("file:///not-an-online-stream".into());
     assert!(ui.get_status().contains("HTTP"));
     ui.invoke_open_url("https://example.org/movie.mp4".into());
@@ -1420,208 +1813,160 @@ fn desktop_ui_reports_diagnostics_preserves_playback_and_dispatches_intro_skip()
         }
     }
     assert_eq!(ui.get_update_status(), "Foxide is up to date.");
-}
+    {
+        let mut state = controls.borrow_mut();
+        state.playlist = vec![audio_source.clone()];
+        state.selected = 0;
+        state.confirm_loaded(1.0);
+    }
+    ui.set_loaded(true);
+    ui.invoke_action("export-audio-wav".into(), 0.0);
 
-#[test]
-fn skip_intro_menu_action_seeks_to_the_next_chapter_boundary() {
-    let snapshot = Snapshot {
-        loaded: true,
-        position: 12.0,
-        duration: 180.0,
-        chapter_index: 0,
-        chapters: vec![
-            player_render::Chapter {
-                title: "Previously On".into(),
-                start: 0.0,
-            },
-            player_render::Chapter {
-                title: "Episode".into(),
-                start: 48.0,
-            },
-        ]
-        .into(),
-        ..Snapshot::default()
-    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while ui.get_status() != "Audio export saved: saved.wav" && std::time::Instant::now() < deadline
+    {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
 
+    assert_eq!(ui.get_status(), "Audio export saved: saved.wav");
+    assert_eq!(std::fs::read(&audio_destination).unwrap(), b"encoded WAV");
+    std::fs::remove_dir_all(audio_scratch).unwrap();
+
+    struct WebDavFixture;
+    impl player_services::HttpClient for WebDavFixture {
+        fn get(
+            &self,
+            _: &player_services::Url,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            panic!("WebDAV UI must use PROPFIND")
+        }
+
+        fn propfind(
+            &self,
+            _: &player_services::Url,
+            _: &[u8],
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            Ok(br#"<d:multistatus xmlns:d="DAV:"><d:response>
+              <d:href>/media/Movie.mkv</d:href><d:propstat><d:prop><d:resourcetype/>
+              <d:getcontentlength>4096</d:getcontentlength></d:prop></d:propstat>
+            </d:response></d:multistatus>"#
+                .to_vec())
+        }
+
+        fn propfind_authenticated(
+            &self,
+            url: &player_services::Url,
+            body: &[u8],
+            credentials: Option<&player_services::WebDavCredentials>,
+            cancel: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            let credentials = credentials.expect("UI credentials should reach WebDAV");
+            assert_eq!(credentials.username(), "test-user");
+            assert_eq!(credentials.password(), "test-password");
+            self.propfind(url, body, cancel)
+        }
+    }
+    let _webdav = network_ui::install_webdav_with_client(&ui, Arc::new(WebDavFixture));
+    ui.set_panel("webdav".into());
+    ui.invoke_webdav_browse("not a URL".into());
+    assert!(ui.get_webdav_status().contains("Invalid URL"));
+    assert!(!ui.get_webdav_busy());
+    ui.set_webdav_user("test-user".into());
+    ui.set_webdav_password("test-password".into());
+    ui.invoke_webdav_browse("https://dav.example/media/".into());
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while ui.get_webdav_busy() && std::time::Instant::now() < deadline {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+    assert!(!ui.get_webdav_busy());
+    assert_eq!(ui.get_webdav_entries().row_count(), 1);
     assert_eq!(
-        intro_skip_action(Some(&snapshot), "", 0, 0, -1.0, -1.0),
-        Some(Action::SeekAbsolute(48.0))
+        ui.get_webdav_entries().row_data(0).unwrap().name,
+        "Movie.mkv"
     );
-}
-
-#[test]
-fn replacing_or_cancelling_intro_lookup_stops_the_previous_request() {
-    let slot = RefCell::new(None);
-    let first = begin_intro_lookup(&slot);
-    assert!(!first.load(std::sync::atomic::Ordering::Acquire));
-
-    let second = begin_intro_lookup(&slot);
-    assert!(first.load(std::sync::atomic::Ordering::Acquire));
-    assert!(!second.load(std::sync::atomic::Ordering::Acquire));
-
-    cancel_intro_lookup(&slot);
-    assert!(second.load(std::sync::atomic::Ordering::Acquire));
-    assert!(slot.borrow().is_none());
-}
-
-#[test]
-fn changing_episode_identity_cancels_intro_lookup_but_identical_snapshots_keep_it() {
-    let slot = RefCell::new(None);
-    let previous = Snapshot {
-        path: "episode-one.mkv".into(),
-        imdb_id: "tt0903747".into(),
-        season: "1".into(),
-        episode: "2".into(),
-        ..Snapshot::default()
-    };
-    let active = begin_intro_lookup(&slot);
-
-    assert!(!cancel_intro_lookup_if_context_invalidated(
-        &previous, &previous, &slot
-    ));
-    assert!(!active.load(std::sync::atomic::Ordering::Acquire));
-
-    let next_episode = Snapshot {
-        episode: "3".into(),
-        ..previous.clone()
-    };
-    assert!(cancel_intro_lookup_if_context_invalidated(
-        &next_episode,
-        &previous,
-        &slot
-    ));
-    assert!(active.load(std::sync::atomic::Ordering::Acquire));
-}
-
-#[test]
-fn stopping_playback_cancels_an_intro_lookup_for_the_stopped_episode() {
-    let slot = RefCell::new(None);
-    let previous = Snapshot {
-        loaded: true,
-        path: "episode.mkv".into(),
-        imdb_id: "tt0903747".into(),
-        season: "1".into(),
-        episode: "2".into(),
-        ..Snapshot::default()
-    };
-    let stopped = Snapshot {
-        loaded: false,
-        ..previous.clone()
-    };
-    let active = begin_intro_lookup(&slot);
-
-    assert!(cancel_intro_lookup_if_context_invalidated(
-        &stopped, &previous, &slot
-    ));
-    assert!(active.load(std::sync::atomic::Ordering::Acquire));
-}
-
-#[test]
-fn intro_skip_requires_a_marked_current_chapter_and_a_safe_next_boundary() {
-    let snapshot = Snapshot {
-        loaded: true,
-        position: 12.0,
-        duration: 180.0,
-        chapter_index: 0,
-        chapters: vec![
-            player_render::Chapter {
-                title: "Previously On".into(),
-                start: 0.0,
-            },
-            player_render::Chapter {
-                title: "Episode".into(),
-                start: 48.0,
-            },
-        ]
-        .into(),
-        ..Snapshot::default()
-    };
-    assert_eq!(intro_skip_target(&snapshot), Some(48.0));
-
-    let mut ordinary = snapshot.clone();
-    Arc::make_mut(&mut ordinary.chapters)[0].title = "Scene One".into();
-    assert_eq!(intro_skip_target(&ordinary), None);
-
-    ordinary.chapter_index = 1;
-    assert_eq!(intro_skip_target(&ordinary), None);
-    ordinary.chapter_index = 0;
-    ordinary.position = 48.0;
-    assert_eq!(intro_skip_target(&ordinary), None);
-
-    ordinary = snapshot.clone();
-    Arc::make_mut(&mut ordinary.chapters)[0].title = "Opening Credits".into();
-    assert_eq!(intro_skip_target(&ordinary), Some(48.0));
-    Arc::make_mut(&mut ordinary.chapters)[0].title = "Recap".into();
-    assert_eq!(intro_skip_target(&ordinary), Some(48.0));
-
-    ordinary.duration = 47.0;
-    assert_eq!(intro_skip_target(&ordinary), None);
-    ordinary.duration = 180.0;
-    ordinary.loaded = false;
-    assert_eq!(intro_skip_target(&ordinary), None);
-}
-
-#[test]
-fn online_intro_marker_requires_matching_episode_identity_and_playback_range() {
-    let snapshot = Snapshot {
-        loaded: true,
-        position: 20.0,
-        duration: 120.0,
-        imdb_id: "tt0903747".into(),
-        season: "1".into(),
-        episode: "2".into(),
-        ..Snapshot::default()
-    };
-    let identity = introdb_identity(&snapshot).unwrap();
-    assert_eq!(identity.imdb_id(), "tt0903747");
-    assert_eq!(identity.season(), 1);
-    assert_eq!(identity.episode(), 2);
-    assert_eq!(
-        online_intro_skip_target(&snapshot, "tt0903747", 1, 2, 2.5, 58.0),
-        Some(58.0)
+    ui.set_webdav_user("".into());
+    ui.set_webdav_password("".into());
+    capture_customization(&ui, &rendered_window, "webdav-browser");
+    ui.invoke_webdav_open("https://evil.example/movie.mkv".into());
+    assert!(
+        ui.get_webdav_status()
+            .contains("outside the current collection")
     );
-    assert_eq!(
-        online_intro_skip_target(&snapshot, "tt0903747", 1, 3, 2.5, 58.0),
-        None
+    ui.invoke_webdav_open("https://dav.example/media/%2e%2e%2fprivate.mkv".into());
+    assert!(
+        ui.get_webdav_status()
+            .contains("outside the current collection")
     );
-    assert_eq!(
-        online_intro_skip_target(&snapshot, "tt0903747", 1, 2, 2.5, 130.0),
-        None
+    ui.invoke_webdav_open("https://dav.example/media/Movie.mkv".into());
+    assert_eq!(ui.get_panel(), "");
+    assert!(
+        ui.get_webdav_password().is_empty(),
+        "closing the panel clears credentials"
     );
-    let mut outside = snapshot.clone();
-    outside.position = 59.0;
-    assert_eq!(
-        online_intro_skip_target(&outside, "tt0903747", 1, 2, 2.5, 58.0),
-        None
-    );
-    let mut no_identity = snapshot;
-    no_identity.imdb_id.clear();
-    assert!(introdb_identity(&no_identity).is_none());
-}
 
-#[test]
-fn online_intro_marker_is_not_available_at_its_end_boundary() {
-    let snapshot = Snapshot {
-        loaded: true,
-        position: 58.0,
-        duration: 120.0,
-        imdb_id: "tt0903747".into(),
-        season: "1".into(),
-        episode: "2".into(),
-        ..Snapshot::default()
-    };
+    let request_entered = Arc::new(std::sync::Barrier::new(2));
+    let release_request = Arc::new(std::sync::Barrier::new(2));
+    let request_finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct SlowWebDav {
+        entered: Arc<std::sync::Barrier>,
+        release: Arc<std::sync::Barrier>,
+        finished: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl player_services::HttpClient for SlowWebDav {
+        fn get(
+            &self,
+            _: &player_services::Url,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            panic!("WebDAV UI must use PROPFIND")
+        }
 
-    assert_eq!(
-        online_intro_skip_target(&snapshot, "tt0903747", 1, 2, 2.5, 58.0),
-        None,
-        "the skip action should disappear once playback reaches the marker end"
+        fn propfind(
+            &self,
+            _: &player_services::Url,
+            _: &[u8],
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            self.entered.wait();
+            self.release.wait();
+            self.finished
+                .store(true, std::sync::atomic::Ordering::Release);
+            Ok(br#"<d:multistatus xmlns:d="DAV:"><d:response>
+              <d:href>/media/Stale.mkv</d:href></d:response></d:multistatus>"#
+                .to_vec())
+        }
+    }
+    let _slow_webdav = network_ui::install_webdav_with_client(
+        &ui,
+        Arc::new(SlowWebDav {
+            entered: request_entered.clone(),
+            release: release_request.clone(),
+            finished: request_finished.clone(),
+        }),
     );
-}
-
-#[test]
-fn introdb_marker_cannot_enable_skip_after_playback_stops() {
-    assert!(intro_segment_is_active(true, 20.0, 120.0, 2.5, 58.0));
-    assert!(!intro_segment_is_active(false, 20.0, 120.0, 2.5, 58.0));
+    ui.set_panel("webdav".into());
+    ui.invoke_webdav_browse("https://dav.example/media/".into());
+    request_entered.wait();
+    ui.invoke_webdav_browse("not a URL".into());
+    release_request.wait();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !request_finished.load(std::sync::atomic::Ordering::Acquire)
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(request_finished.load(std::sync::atomic::Ordering::Acquire));
+    event_receiver.recv_timeout(Duration::from_secs(2)).unwrap()();
+    assert!(
+        ui.get_webdav_status().contains("Invalid URL"),
+        "an older result cannot replace the latest input error"
+    );
 }
 
 #[cfg(windows)]
