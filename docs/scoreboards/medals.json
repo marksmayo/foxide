@@ -1,6 +1,6 @@
 {
   "provenance": {
-    "generated_utc": "2026-11-23T03:23:21.907146+00:00",
+    "generated_utc": "2026-12-02T03:41:37.733945+00:00",
     "source_commit": "63ca33301f62c5d09cb82f4b161304ac3c900105",
     "run_url": "https://github.com/marksmayo/foxide/actions/runs/45103097124",
     "fields": [
@@ -123,7 +123,7 @@
             "audio"
           ],
           "note": "Windowed fields use Foxide Desktop with libmpv; software-only fields use the Foxide CLI wrapper around external mpv. These are separate benchmark cohorts.",
-          "feature_gold": 39,
+          "feature_gold": 40,
           "performance_gold": 8,
           "performance_silver": 22,
           "performance_bronze": 12
@@ -1533,7 +1533,8 @@
           ],
           "awards": {
             "mpc-hc": "gold",
-            "mpc-be": "gold"
+            "mpc-be": "gold",
+            "foxide": "gold"
           },
           "claims": [
             {
@@ -1557,9 +1558,11 @@
             {
               "player": "foxide",
               "feature": "thumbnails",
-              "status": "planned",
-              "sources": [],
-              "note": "Planned in Foxide; no medal until exposed by the application."
+              "status": "supported",
+              "sources": [
+                "https://github.com/marksmayo/foxide/pull/37"
+              ],
+              "note": "Accepted desktop behavior: hover previews show distinct generated-thumbnail pixels without seeking; only click moves the playhead. Decoding uses a bounded cache separate from playback state. Cross-platform hosted UI/compositor checks and Windows desktop smoke are recorded in PR #37."
             }
           ],
           "applicable": [
@@ -7436,7 +7439,7 @@
             "audio"
           ],
           "note": "Windowed fields use Foxide Desktop with libmpv; software-only fields use the Foxide CLI wrapper around external mpv. These are separate benchmark cohorts.",
-          "feature_gold": 38,
+          "feature_gold": 39,
           "performance_gold": 7,
           "performance_silver": 3,
           "performance_bronze": 4
@@ -8485,7 +8488,8 @@
             "video"
           ],
           "awards": {
-            "iina": "gold"
+            "iina": "gold",
+            "foxide": "gold"
           },
           "claims": [
             {
@@ -8500,9 +8504,11 @@
             {
               "player": "foxide",
               "feature": "thumbnails",
-              "status": "planned",
-              "sources": [],
-              "note": "Planned in Foxide; no medal until exposed by the application."
+              "status": "supported",
+              "sources": [
+                "https://github.com/marksmayo/foxide/pull/37"
+              ],
+              "note": "Accepted desktop behavior: hover previews show distinct generated-thumbnail pixels without seeking; only click moves the playhead. Decoding uses a bounded cache separate from playback state. Cross-platform hosted UI/compositor checks and Windows desktop smoke are recorded in PR #37."
             }
           ],
           "applicable": [
@@ -13127,7 +13133,7 @@
             "audio"
           ],
           "note": "Windowed fields use Foxide Desktop with libmpv; software-only fields use the Foxide CLI wrapper around external mpv. These are separate benchmark cohorts.",
-          "feature_gold": 37,
+          "feature_gold": 38,
           "performance_gold": 14,
           "performance_silver": 18,
           "performance_bronze": 6
@@ -13792,14 +13798,18 @@
           "media_types": [
             "video"
           ],
-          "awards": {},
+          "awards": {
+            "foxide": "gold"
+          },
           "claims": [
             {
               "player": "foxide",
               "feature": "thumbnails",
-              "status": "planned",
-              "sources": [],
-              "note": "Planned in Foxide; no medal until exposed by the application."
+              "status": "supported",
+              "sources": [
+                "https://github.com/marksmayo/foxide/pull/37"
+              ],
+              "note": "Accepted desktop behavior: hover previews show distinct generated-thumbnail pixels without seeking; only click moves the playhead. Decoding uses a bounded cache separate from playback state. Cross-platform hosted UI/compositor checks and Windows desktop smoke are recorded in PR #37."
             }
           ],
           "applicable": [

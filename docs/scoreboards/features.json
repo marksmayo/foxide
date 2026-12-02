@@ -2243,9 +2243,11 @@
     {
       "player": "foxide",
       "feature": "thumbnails",
-      "status": "planned",
-      "sources": [],
-      "note": "Planned in Foxide; no medal until exposed by the application."
+      "status": "supported",
+      "sources": [
+        "https://github.com/marksmayo/foxide/pull/37"
+      ],
+      "note": "Accepted desktop behavior: hover previews show distinct generated-thumbnail pixels without seeking; only click moves the playhead. Decoding uses a bounded cache separate from playback state. Cross-platform hosted UI/compositor checks and Windows desktop smoke are recorded in PR #37."
     },
     {
       "player": "foxide",

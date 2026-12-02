@@ -120,3 +120,7 @@ Current branch heads for the listed Interface, Audio, and Playback follow-ups ha
 | Playback | [#52 7b9d3b8](https://github.com/marksmayo/foxide/pull/52/checks) | 7/7 passed |
 
 All listed PRs remain implementation/evidence follow-ups. Physical device or OS-session acceptance is still outstanding where each PR body states it; this snapshot does not change parity stages or medal counts.
+
+## WebDAV browser implementation checkpoint
+
+The desktop Media menu opens an asynchronous WebDAV browser with direct-child listings and existing playback integration. Depth-one PROPFIND replies are bounded to 2 MiB, parsed with namespace-aware XML, and filtered to same-origin children of the active collection. Parent, nested, cross-origin, query-bearing, credential-bearing, and encoded-separator links are ignored. Optional Basic credentials are not saved, are zeroized when the request ends, enter curl over bounded stdin rather than its arguments or a temporary file, and are refused over remote plain HTTP. The password field is masked and cleared when the panel closes. Tests cover an authenticated local server, request depth/body, size and cancellation limits, hostile hrefs, and a software-rendered desktop flow that loads rows and refuses an out-of-collection media URL. Hosted platform checks and interaction with a real WebDAV server remain pending; this feature stays in progress without a medal.

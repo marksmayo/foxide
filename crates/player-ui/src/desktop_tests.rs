@@ -35,7 +35,7 @@ use slint::{
 };
 
 struct TestPlatform(
-    Rc<MinimalSoftwareWindow>,
+    Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>,
     std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
 );
 struct TestProxy(std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>);
@@ -57,7 +57,9 @@ impl Platform for TestPlatform {
         Some(Box::new(TestProxy(self.1.clone())))
     }
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        self.0.borrow_mut().push(window.clone());
+        Ok(window)
     }
 }
 
@@ -89,14 +91,15 @@ fn capture_customization(ui: &PlayerWindow, window: &MinimalSoftwareWindow, name
 
 #[test]
 fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
-    let rendered_window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let rendered_windows = Rc::new(RefCell::new(Vec::new()));
     let (event_sender, event_receiver) = std::sync::mpsc::channel();
     slint::platform::set_platform(Box::new(TestPlatform(
-        rendered_window.clone(),
+        rendered_windows.clone(),
         event_sender,
     )))
     .unwrap();
     let ui = PlayerWindow::new().unwrap();
+    let rendered_window = rendered_windows.borrow()[0].clone();
     let oversized_subtitle = std::env::temp_dir().join(format!(
         "foxide-oversized-local-subtitle-{}.srt",
         std::process::id()
@@ -252,14 +255,230 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     );
     ui.set_panel("".into());
     let state = Rc::new(RefCell::new(UiState::default()));
-    install_controls(&ui, &state, &None);
+    state.borrow_mut().loaded = true;
+    let pip_window = install_controls(&ui, &state, &None);
+    use std::io::{Seek, SeekFrom, Write};
+    let disc_root = std::env::temp_dir().join(format!(
+        "foxide-disc-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dvd = disc_root.join("dvd");
+    let bluray = disc_root.join("bluray");
+    let wrong = disc_root.join("wrong");
+    std::fs::create_dir_all(dvd.join("VIDEO_TS")).unwrap();
+    std::fs::write(dvd.join("VIDEO_TS/VIDEO_TS.IFO"), b"DVDVIDEO-VMG").unwrap();
+    std::fs::create_dir_all(bluray.join("BDMV")).unwrap();
+    std::fs::write(bluray.join("BDMV/index.bdmv"), b"INDX0200").unwrap();
+    std::fs::create_dir_all(wrong.join("VIDEO_TS")).unwrap();
+    std::fs::File::create(wrong.join("VIDEO_TS/VIDEO_TS.IFO")).unwrap();
+    std::fs::create_dir_all(wrong.join("BDMV")).unwrap();
+    std::fs::File::create(wrong.join("BDMV/index.bdmv")).unwrap();
+    ui.invoke_disc_picked(false, wrong.to_string_lossy().into_owned().into());
+    assert!(state.borrow().playlist.is_empty());
+    assert!(ui.get_status().contains("DVD VIDEO_TS.IFO"));
+    assert!(!ui.get_disc_playback());
+    let truncated_iso = disc_root.join("truncated.iso");
+    let mut image = std::fs::File::create(&truncated_iso).unwrap();
+    image.set_len(16 * 2_048 + 7).unwrap();
+    image.seek(SeekFrom::Start(16 * 2_048)).unwrap();
+    image
+        .write_all(&[1, b'C', b'D', b'0', b'0', b'1', 1])
+        .unwrap();
+    ui.invoke_disc_picked(false, truncated_iso.to_string_lossy().into_owned().into());
+    assert!(state.borrow().playlist.is_empty());
+    assert_eq!(ui.get_queue_count(), 0);
+    assert!(!ui.get_disc_playback());
+    assert!(ui.get_status().contains("no supported ISO9660 or UDF"));
+    ui.invoke_disc_picked(false, dvd.to_string_lossy().into_owned().into());
+    assert_eq!(state.borrow().playlist, vec![dvd]);
+    assert_eq!(ui.get_queue_count(), 1);
+    assert!(ui.get_disc_playback());
+    assert!(ui.get_status().contains("Playback engine unavailable"));
+    ui.invoke_disc_picked(true, bluray.to_string_lossy().into_owned().into());
+    assert_eq!(state.borrow().playlist, vec![bluray]);
+    assert_eq!(ui.get_queue_count(), 1);
+    assert!(ui.get_disc_playback());
+    let dvd_iso = disc_root.join("dvd.iso");
+    let mut image = std::fs::File::create(&dvd_iso).unwrap();
+    image.set_len(16 * 2_048 + 2 * 2_048).unwrap();
+    image.seek(std::io::SeekFrom::Start(16 * 2_048)).unwrap();
+    let mut descriptor = [0_u8; 2_048];
+    descriptor[0] = 1;
+    descriptor[1..6].copy_from_slice(b"CD001");
+    descriptor[6] = 1;
+    descriptor[80..84].copy_from_slice(&18_u32.to_le_bytes());
+    descriptor[84..88].copy_from_slice(&18_u32.to_be_bytes());
+    descriptor[128..130].copy_from_slice(&2_048_u16.to_le_bytes());
+    descriptor[130..132].copy_from_slice(&2_048_u16.to_be_bytes());
+    image.write_all(&descriptor).unwrap();
+    image.seek(std::io::SeekFrom::Start(17 * 2_048)).unwrap();
+    descriptor.fill(0);
+    descriptor[0] = 255;
+    descriptor[1..6].copy_from_slice(b"CD001");
+    descriptor[6] = 1;
+    image.write_all(&descriptor).unwrap();
+    ui.invoke_disc_picked(false, dvd_iso.to_string_lossy().into_owned().into());
+    assert_eq!(state.borrow().playlist, vec![dvd_iso]);
+    assert_eq!(ui.get_queue_count(), 1);
+    assert!(ui.get_disc_playback());
+    let bluray_iso = disc_root.join("bluray.iso");
+    let mut image = std::fs::File::create(&bluray_iso).unwrap();
+    image.set_len(273 * 2_048).unwrap();
+    image.seek(SeekFrom::Start(256 * 2_048)).unwrap();
+    let mut anchor = [0_u8; 512];
+    anchor[0..2].copy_from_slice(&2_u16.to_le_bytes());
+    anchor[2..4].copy_from_slice(&2_u16.to_le_bytes());
+    anchor[12..16].copy_from_slice(&256_u32.to_le_bytes());
+    anchor[16..20].copy_from_slice(&(16 * 2_048_u32).to_le_bytes());
+    anchor[20..24].copy_from_slice(&257_u32.to_le_bytes());
+    anchor[4] = anchor[..16]
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != 4)
+        .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
+    image.write_all(&anchor).unwrap();
+    image.seek(std::io::SeekFrom::Start(257 * 2_048)).unwrap();
+    for (identifier, location) in [(1_u16, 257_u32), (5, 258), (6, 259), (8, 260)] {
+        let mut descriptor = [0_u8; 2_048];
+        descriptor[0..2].copy_from_slice(&identifier.to_le_bytes());
+        descriptor[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        descriptor[12..16].copy_from_slice(&location.to_le_bytes());
+        descriptor[4] = descriptor[..16]
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 4)
+            .fold(0_u8, |sum, (_, byte)| sum.wrapping_add(*byte));
+        image.write_all(&descriptor).unwrap();
+    }
+    ui.invoke_disc_picked(true, bluray_iso.to_string_lossy().into_owned().into());
+    assert_eq!(state.borrow().playlist, vec![bluray_iso]);
+    assert_eq!(ui.get_queue_count(), 1);
+    assert!(ui.get_disc_playback());
+    assert!(ui.get_status().contains("Playback engine unavailable"));
+    state.borrow_mut().confirm_loaded(120.0);
+    ui.set_loaded(true);
+    ui.invoke_action("disc-menu".into(), 0.0);
+    assert!(ui.get_status().contains("Playback engine unavailable"));
+    dispatch(
+        &ui,
+        &state,
+        &None,
+        Action::Open(vec![PathBuf::from("movie.mkv")]),
+    );
+    assert!(!ui.get_disc_playback());
+    std::fs::remove_dir_all(disc_root).unwrap();
+    state.borrow_mut().loaded = true;
+    state.borrow_mut().paused = true;
     ui.set_loaded(true);
     ui.set_has_video(true);
+    ui.set_media_title("Parallax.mkv".into());
+    ui.set_paused(true);
+    ui.set_status("Paused".into());
+    let mut initial_pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(8, 8);
+    initial_pixels
+        .make_mut_slice()
+        .fill(slint::Rgb8Pixel { r: 255, g: 0, b: 0 });
+    let initial_frame = slint::Image::from_rgb8(initial_pixels);
+    ui.set_video_frame(initial_frame.clone());
     ui.invoke_action("picture-in-picture".into(), 0.0);
-    assert!(ui.get_picture_in_picture());
-    assert_eq!(ui.window().size(), slint::PhysicalSize::new(520, 350));
+    assert!(
+        !ui.get_picture_in_picture(),
+        "The main window remains in normal mode"
+    );
+    assert_eq!(ui.window().size(), slint::PhysicalSize::new(1180, 770));
+    assert!(ui.get_pip_active());
+    assert!(
+        pip_window
+            .borrow()
+            .as_ref()
+            .is_some_and(PlayerWindow::get_picture_in_picture)
+    );
+    publish_frame_to_picture_in_picture(initial_frame.clone(), &pip_window);
+    {
+        let pip_guard = pip_window.borrow();
+        let pip = pip_guard.as_ref().unwrap();
+        assert_eq!(pip.get_video_frame(), initial_frame);
+        let pip_rendered_window = rendered_windows.borrow()[1].clone();
+        let pip_size = pip.window().size();
+        let mut pip_pixels =
+            vec![slint::Rgb8Pixel::default(); (pip_size.width * pip_size.height) as usize];
+        pip.window().request_redraw();
+        pip_rendered_window.draw_if_needed(|renderer| {
+            renderer.render(&mut pip_pixels, pip_size.width as usize);
+        });
+        let pip_red_pixels = pip_pixels
+            .iter()
+            .filter(|pixel| pixel.r > 240 && pixel.g < 10 && pixel.b < 10)
+            .count();
+        assert!(
+            pip_red_pixels > 20_000,
+            "Separate-window PiP must composite its copied video frame: {pip_red_pixels} red pixels"
+        );
+    }
+    {
+        let pip = pip_window.borrow();
+        let pip = pip.as_ref().unwrap();
+        assert_eq!(pip.get_media_title(), "Parallax.mkv");
+        assert!(pip.get_paused());
+        assert_eq!(pip.get_status(), "Paused");
+        pip.invoke_action("pause".into(), 0.0);
+    }
+    assert_ne!(
+        ui.get_status(),
+        "Paused",
+        "PiP pause reaches the main player action handler"
+    );
+    ui.set_media_title("Second track.mkv".into());
+    ui.set_paused(false);
+    ui.set_status("Playing".into());
+    {
+        let pip = pip_window.borrow();
+        let pip = pip.as_ref().unwrap();
+        copy_picture_in_picture_state(&ui, pip);
+        assert_eq!(pip.get_media_title(), "Second track.mkv");
+        assert!(!pip.get_paused());
+        assert_eq!(pip.get_status(), "Playing");
+    }
+    let next_frame = slint::Image::from_rgba8(slint::SharedPixelBuffer::new(4, 3));
+    publish_frame_to_picture_in_picture(next_frame.clone(), &pip_window);
+    assert_eq!(
+        pip_window.borrow().as_ref().unwrap().get_video_frame(),
+        next_frame
+    );
     ui.invoke_action("picture-in-picture".into(), 0.0);
-    assert!(!ui.get_picture_in_picture());
+    assert!(!ui.get_pip_active());
+    assert!(
+        pip_window
+            .borrow()
+            .as_ref()
+            .is_some_and(|pip| !pip.window().is_visible())
+    );
+    ui.invoke_action("picture-in-picture".into(), 0.0);
+    assert!(
+        pip_window
+            .borrow()
+            .as_ref()
+            .is_some_and(|pip| pip.window().is_visible())
+    );
+    pip_window
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+            text: slint::platform::Key::Escape.into(),
+        });
+    assert!(!ui.get_pip_active());
+    assert!(
+        pip_window
+            .borrow()
+            .as_ref()
+            .is_some_and(|pip| !pip.window().is_visible())
+    );
     assert_eq!(ui.window().size(), slint::PhysicalSize::new(1180, 770));
     ui.set_loaded(false);
     ui.set_has_video(false);
@@ -1279,6 +1498,140 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
         }
     }
     assert_eq!(ui.get_update_status(), "Foxide is up to date.");
+
+    struct WebDavFixture;
+    impl player_services::HttpClient for WebDavFixture {
+        fn get(
+            &self,
+            _: &player_services::Url,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            panic!("WebDAV UI must use PROPFIND")
+        }
+
+        fn propfind(
+            &self,
+            _: &player_services::Url,
+            _: &[u8],
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            Ok(br#"<d:multistatus xmlns:d="DAV:"><d:response>
+              <d:href>/media/Movie.mkv</d:href><d:propstat><d:prop><d:resourcetype/>
+              <d:getcontentlength>4096</d:getcontentlength></d:prop></d:propstat>
+            </d:response></d:multistatus>"#
+                .to_vec())
+        }
+
+        fn propfind_authenticated(
+            &self,
+            url: &player_services::Url,
+            body: &[u8],
+            credentials: Option<&player_services::WebDavCredentials>,
+            cancel: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            let credentials = credentials.expect("UI credentials should reach WebDAV");
+            assert_eq!(credentials.username(), "test-user");
+            assert_eq!(credentials.password(), "test-password");
+            self.propfind(url, body, cancel)
+        }
+    }
+    let _webdav = network_ui::install_webdav_with_client(&ui, Arc::new(WebDavFixture));
+    ui.set_panel("webdav".into());
+    ui.invoke_webdav_browse("not a URL".into());
+    assert!(ui.get_webdav_status().contains("Invalid URL"));
+    assert!(!ui.get_webdav_busy());
+    ui.set_webdav_user("test-user".into());
+    ui.set_webdav_password("test-password".into());
+    ui.invoke_webdav_browse("https://dav.example/media/".into());
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while ui.get_webdav_busy() && std::time::Instant::now() < deadline {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+    assert!(!ui.get_webdav_busy());
+    assert_eq!(ui.get_webdav_entries().row_count(), 1);
+    assert_eq!(
+        ui.get_webdav_entries().row_data(0).unwrap().name,
+        "Movie.mkv"
+    );
+    ui.set_webdav_user("".into());
+    ui.set_webdav_password("".into());
+    capture_customization(&ui, &rendered_window, "webdav-browser");
+    ui.invoke_webdav_open("https://evil.example/movie.mkv".into());
+    assert!(
+        ui.get_webdav_status()
+            .contains("outside the current collection")
+    );
+    ui.invoke_webdav_open("https://dav.example/media/%2e%2e%2fprivate.mkv".into());
+    assert!(
+        ui.get_webdav_status()
+            .contains("outside the current collection")
+    );
+    ui.invoke_webdav_open("https://dav.example/media/Movie.mkv".into());
+    assert_eq!(ui.get_panel(), "");
+    assert!(
+        ui.get_webdav_password().is_empty(),
+        "closing the panel clears credentials"
+    );
+
+    let request_entered = Arc::new(std::sync::Barrier::new(2));
+    let release_request = Arc::new(std::sync::Barrier::new(2));
+    let request_finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct SlowWebDav {
+        entered: Arc<std::sync::Barrier>,
+        release: Arc<std::sync::Barrier>,
+        finished: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl player_services::HttpClient for SlowWebDav {
+        fn get(
+            &self,
+            _: &player_services::Url,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            panic!("WebDAV UI must use PROPFIND")
+        }
+
+        fn propfind(
+            &self,
+            _: &player_services::Url,
+            _: &[u8],
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            self.entered.wait();
+            self.release.wait();
+            self.finished
+                .store(true, std::sync::atomic::Ordering::Release);
+            Ok(br#"<d:multistatus xmlns:d="DAV:"><d:response>
+              <d:href>/media/Stale.mkv</d:href></d:response></d:multistatus>"#
+                .to_vec())
+        }
+    }
+    let _slow_webdav = network_ui::install_webdav_with_client(
+        &ui,
+        Arc::new(SlowWebDav {
+            entered: request_entered.clone(),
+            release: release_request.clone(),
+            finished: request_finished.clone(),
+        }),
+    );
+    ui.set_panel("webdav".into());
+    ui.invoke_webdav_browse("https://dav.example/media/".into());
+    request_entered.wait();
+    ui.invoke_webdav_browse("not a URL".into());
+    release_request.wait();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !request_finished.load(std::sync::atomic::Ordering::Acquire)
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(request_finished.load(std::sync::atomic::Ordering::Acquire));
+    event_receiver.recv_timeout(Duration::from_secs(2)).unwrap()();
+    assert!(
+        ui.get_webdav_status().contains("Invalid URL"),
+        "an older result cannot replace the latest input error"
+    );
 }
 
 #[cfg(windows)]
