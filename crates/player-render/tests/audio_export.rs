@@ -1,40 +1,13 @@
 #![cfg(feature = "desktop")]
 
 use player_render::{AudioExportFormat, export_audio};
-use std::{
-    fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "foxide-audio-export-{}-{nonce}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use std::fs;
 
 #[test]
 fn export_refuses_to_replace_an_existing_file() {
-    let scratch = Scratch::new();
-    let source = scratch.0.join("source.wav");
-    let destination = scratch.0.join("existing.wav");
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("source.wav");
+    let destination = scratch.path().join("existing.wav");
     fs::write(&source, b"source audio").unwrap();
     fs::write(&destination, b"keep this file").unwrap();
 
@@ -46,9 +19,9 @@ fn export_refuses_to_replace_an_existing_file() {
 
 #[test]
 fn export_rejects_a_destination_with_the_wrong_extension_before_loading_the_engine() {
-    let scratch = Scratch::new();
-    let source = scratch.0.join("source.wav");
-    let destination = scratch.0.join("output.flac");
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("source.wav");
+    let destination = scratch.path().join("output.flac");
     fs::write(&source, b"source audio").unwrap();
 
     let result = export_audio(&source, &destination, AudioExportFormat::WavPcm16);
@@ -59,9 +32,9 @@ fn export_rejects_a_destination_with_the_wrong_extension_before_loading_the_engi
 
 #[test]
 fn export_rejects_a_missing_source_before_loading_the_engine() {
-    let scratch = Scratch::new();
-    let source = scratch.0.join("missing.wav");
-    let destination = scratch.0.join("output.wav");
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("missing.wav");
+    let destination = scratch.path().join("output.wav");
 
     let result = export_audio(&source, &destination, AudioExportFormat::WavPcm16);
 
@@ -72,11 +45,11 @@ fn export_rejects_a_missing_source_before_loading_the_engine() {
 #[test]
 #[ignore = "Requires libmpv encoding support; run in the audio-export CI workflow"]
 fn native_audio_export_creates_playable_wav_and_flac_files() {
-    let scratch = Scratch::new();
-    let source = scratch.0.join("source.wav");
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("source.wav");
     write_test_wav(&source);
-    let wav = scratch.0.join("export.wav");
-    let flac = scratch.0.join("export.flac");
+    let wav = scratch.path().join("export.wav");
+    let flac = scratch.path().join("export.flac");
 
     export_audio(&source, &wav, AudioExportFormat::WavPcm16).unwrap();
     export_audio(&source, &flac, AudioExportFormat::Flac).unwrap();
