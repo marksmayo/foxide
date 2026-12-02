@@ -1756,6 +1756,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let session_for_refresh = media_session.clone();
         let media_attach_retry = Rc::new(RefCell::new(system_media::AttachRetry::default()));
         let retry_for_refresh = media_attach_retry.clone();
+        let media_attach_error = Rc::new(RefCell::new(None::<String>));
+        let error_for_refresh = media_attach_error.clone();
         let generation_for_refresh = preview_generation.clone();
         ui.on_native_snapshot_ready(move || {
             if let Some(ui) = weak.upgrade() {
@@ -1782,30 +1784,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .due(std::time::Instant::now())
                     {
                         match system_media::attach(&ui, &controller, &media_engine) {
-                            Ok(system_media::AttachOutcome::Attached(session)) => {
-                                *session_for_refresh.borrow_mut() = Some(session);
-                                retry_for_refresh.borrow_mut().finish();
+                            Ok(outcome) => {
+                                retry_for_refresh.borrow_mut().observe(&outcome);
+                                match outcome {
+                                    system_media::AttachOutcome::Attached(session) => {
+                                        *session_for_refresh.borrow_mut() = Some(session);
+                                        error_for_refresh.borrow_mut().take();
+                                    }
+                                    system_media::AttachOutcome::RetryableNotReady => {}
+                                    system_media::AttachOutcome::RetryableFailure(error)
+                                    | system_media::AttachOutcome::PermanentFailure(error) => {
+                                        let mut last_error = error_for_refresh.borrow_mut();
+                                        if last_error.as_deref() != Some(error.as_str()) {
+                                            ui.set_status(
+                                                format!(
+                                                    "System media controls unavailable: {error}"
+                                                )
+                                                .into(),
+                                            );
+                                            *last_error = Some(error);
+                                        }
+                                    }
+                                }
                             }
-                            Ok(system_media::AttachOutcome::RetryableNotReady) => {}
                             Err(error) => {
                                 retry_for_refresh.borrow_mut().finish();
-                                ui.set_status(
-                                    format!("System media controls unavailable: {error}").into(),
-                                );
+                                let mut last_error = error_for_refresh.borrow_mut();
+                                if last_error.as_deref() != Some(error.as_str()) {
+                                    ui.set_status(
+                                        format!("System media controls unavailable: {error}")
+                                            .into(),
+                                    );
+                                    *last_error = Some(error);
+                                }
                             }
                         }
                     }
-                    if let Some(session) = session_for_refresh.borrow_mut().as_mut() {
-                        match session.publish(&snapshot, &controller.borrow()) {
-                            Ok(()) => session.last_error = None,
-                            Err(error) if session.last_error.as_deref() != Some(error.as_str()) => {
-                                session.last_error = Some(error.clone());
-                                ui.set_status(
-                                    format!("System media controls unavailable: {error}").into(),
-                                );
+                    let publish_result = session_for_refresh
+                        .borrow_mut()
+                        .as_mut()
+                        .map(|session| session.publish(&snapshot, &controller.borrow()));
+                    match publish_result {
+                        Some(Ok(())) => {}
+                        Some(Err(error)) => {
+                            let (_, message) = system_media::recover_session_after_publish_error(
+                                &mut session_for_refresh.borrow_mut(),
+                                &mut retry_for_refresh.borrow_mut(),
+                                error,
+                                std::time::Instant::now(),
+                            );
+                            let mut last_error = error_for_refresh.borrow_mut();
+                            if last_error.as_deref() != Some(message.as_str()) {
+                                ui.set_status(message.clone().into());
+                                *last_error = Some(message);
                             }
-                            Err(_) => {}
                         }
+                        None => {}
                     }
                 } else {
                     // A transient try-lock miss must not lose an idle update.
