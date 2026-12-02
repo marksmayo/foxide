@@ -38,6 +38,14 @@ jobs:
       FOXIDE_CONTROL_FIXTURE: ${{ github.workspace }}/results/local/control-probe.mp4
       FOXIDE_SYSTEM_MEDIA_FIXTURE: ${{ github.workspace }}/results/local/system-media-metadata.mp4
       FOXIDE_AUDIO_VISUALIZATION_FIXTURE: ${{ github.workspace }}/results/local/audio-visualization.wav
+      FOXIDE_DVD_ROOT: ${{ github.workspace }}/results/local/dvd-root
+      FOXIDE_DVD_VOB: ${{ github.workspace }}/results/local/test-title.vob
+      FOXIDE_DVD_ISO: ${{ github.workspace }}/results/local/test-disc.iso
+      FOXIDE_BLURAY_ROOT: ${{ github.workspace }}/results/local/bluray
+      FOXIDE_BLURAY_VIDEO: ${{ github.workspace }}/results/local/bluray-test.h264
+      FOXIDE_BLURAY_AUDIO: ${{ github.workspace }}/results/local/bluray-test.ac3
+      FOXIDE_BLURAY_META: ${{ github.workspace }}/results/local/bluray-test.meta
+      FOXIDE_BLURAY_ISO: ${{ github.workspace }}/results/local/test-bluray.iso
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -45,22 +53,54 @@ jobs:
         with:
           key: desktop-ui
       - name: Install native playback dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpv libmpv2 ffmpeg xvfb libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libegl1-mesa-dev libudev-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpv libmpv2 libbluray2 ffmpeg dvdauthor genisoimage libdvdnav4 xvfb libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libegl1-mesa-dev libudev-dev dbus-daemon libglib2.0-bin curl unzip
       - name: Generate deterministic video with audio
         run: |
           mkdir -p results/local
           ffmpeg -v error -f lavfi -i testsrc2=size=128x72:rate=30:duration=10 -f lavfi -i sine=frequency=440:duration=10 -metadata title="Foxide system media fixture" -metadata artist="Foxide CI" -metadata album="System media controls" -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$FOXIDE_CONTROL_FIXTURE"
           cp "$FOXIDE_CONTROL_FIXTURE" "$FOXIDE_SYSTEM_MEDIA_FIXTURE"
           ffmpeg -v error -f lavfi -i "aevalsrc=0.6*sin(2*PI*(220*t+35*t*t)):s=44100:d=5" -c:a pcm_s16le "$FOXIDE_AUDIO_VISUALIZATION_FIXTURE"
+      - name: Generate a playable DVD video ISO
+        env:
+          VIDEO_FORMAT: NTSC
+        run: |
+          mkdir -p "$FOXIDE_DVD_ROOT"
+          ffmpeg -hide_banner -v error -f lavfi -i testsrc2=size=720x480:rate=25:duration=4 -f lavfi -i sine=frequency=440:duration=4 -target ntsc-dvd -aspect 4:3 -c:v mpeg2video -b:v 2500k -c:a ac3 -b:a 192k -shortest -f dvd "$FOXIDE_DVD_VOB"
+          dvdauthor -o "$FOXIDE_DVD_ROOT" -t "$FOXIDE_DVD_VOB"
+          dvdauthor -o "$FOXIDE_DVD_ROOT" -T
+          genisoimage -quiet -dvd-video -o "$FOXIDE_DVD_ISO" "$FOXIDE_DVD_ROOT"
+      - name: Generate playable unencrypted Blu-ray folder and ISO
+        run: |
+          archive="$RUNNER_TEMP/tsMuxer-2.7.0-linux.zip"
+          curl --fail --location --silent --show-error \
+            https://github.com/justdan96/tsMuxer/releases/download/2.7.0/tsMuxer-2.7.0-linux.zip \
+            --output "$archive"
+          echo 'CEAAA181AB70E201685B1E45260D337D1CBDB0ABA1408D4FBC47E232A7E4C987  '"$archive" | sha256sum --check --status
+          unzip -p "$archive" tsMuxeR > "$RUNNER_TEMP/tsMuxeR"
+          chmod +x "$RUNNER_TEMP/tsMuxeR"
+          ffmpeg -hide_banner -v error -f lavfi -i testsrc2=size=1280x720:rate=24:duration=4 -c:v libx264 -pix_fmt yuv420p -an -f h264 "$FOXIDE_BLURAY_VIDEO"
+          ffmpeg -hide_banner -v error -f lavfi -i sine=frequency=440:sample_rate=48000:duration=4 -c:a ac3 -b:a 192k "$FOXIDE_BLURAY_AUDIO"
+          printf 'MUXOPT --blu-ray\nV_MPEG4/ISO/AVC, %s, fps=24\nA_AC3, %s\n' \
+            "$FOXIDE_BLURAY_VIDEO" "$FOXIDE_BLURAY_AUDIO" > "$FOXIDE_BLURAY_META"
+          "$RUNNER_TEMP/tsMuxeR" "$FOXIDE_BLURAY_META" "$FOXIDE_BLURAY_ROOT"
+          "$RUNNER_TEMP/tsMuxeR" "$FOXIDE_BLURAY_META" "$FOXIDE_BLURAY_ISO"
       - name: Verify immutable snapshot sharing
         run: cargo test -p player-render --features desktop --lib --locked cloning_snapshot
+      - name: Verify generated DVD ISO playback advances through a title
+        run: cargo test -p player-render --features system-media-integration --lib --locked native_dvd_iso_advances_through_a_title -- --ignored --nocapture
+      - name: Verify generated Blu-ray folder playback advances through a title
+        run: cargo test -p player-render --features system-media-integration --lib --locked native_bluray_folder_advances_through_a_title -- --ignored --nocapture
+      - name: Verify generated Blu-ray ISO playback advances through a title
+        run: cargo test -p player-render --features system-media-integration --lib --locked native_bluray_iso_advances_through_a_title -- --ignored --nocapture
       - name: Verify native metadata reaches player snapshots
         run: cargo test -p player-render --features system-media-integration --lib --locked native_snapshot_exposes_embedded_track_metadata -- --ignored --nocapture
       - name: Verify native audio visualization filter while playback advances
         run: cargo test -p player-render --features system-media-integration --lib --locked native_audio_visualization_filter_processes_audio_without_stopping_playback -- --ignored --nocapture
-      - name: Verify audio waveform reaches the desktop compositor
+      - name: Verify audio visualization compositor output and cadence
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
-        run: xvfb-run -a -s '-screen 0 1280x720x24' cargo test -p player-render --features gpu-integration,system-media-integration --lib --locked audio_visualization_renders_changing_waveform_pixels -- --ignored --nocapture
+        run: xvfb-run -a cargo test -p player-render --features gpu-integration,system-media-integration --lib --locked audio_visualization_renders_changing_waveform_pixels -- --ignored --nocapture
       - name: Verify desktop menu commands on the native engine
         run: cargo test -p player-ui --features native-controls --lib --locked desktop_menu_commands -- --ignored --nocapture
+      - name: Verify Linux MPRIS metadata and transport through D-Bus
+        run: dbus-run-session -- cargo test -p player-ui --features native-controls --bin foxide-desktop --locked mpris_session_publishes_metadata_and_routes_real_dbus_controls -- --ignored --nocapture

@@ -5,6 +5,76 @@ pub const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 
 pub trait HttpClient: Send + Sync {
     fn get(&self, url: &Url, cancel: &AtomicBool) -> Result<Vec<u8>, String>;
+
+    fn get_local(&self, url: &Url, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+        if !crate::upnp::is_local_http(url) {
+            return Err("UPnP devices must use a local HTTP address".into());
+        }
+        self.get(url, cancel)
+    }
+
+    fn post(
+        &self,
+        _url: &Url,
+        _content_type: &str,
+        _action: &str,
+        _body: &[u8],
+        _cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        Err("This HTTP client does not support local UPnP requests".into())
+    }
+
+    fn get_bounded(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        if max_bytes == 0 || max_bytes > RESPONSE_LIMIT {
+            return Err("HTTP response size limit is invalid".into());
+        }
+        let response = self.get(url, cancel)?;
+        if response.len() > max_bytes {
+            return Err("HTTP response exceeded its size limit".into());
+        }
+        Ok(response)
+    }
+
+    fn get_with_headers(
+        &self,
+        _url: &Url,
+        _headers: &[(&str, &str)],
+        _cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        Err("This HTTP client does not support authenticated requests".into())
+    }
+
+    fn post_json(
+        &self,
+        _url: &Url,
+        _headers: &[(&str, &str)],
+        _body: &[u8],
+        _cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        Err("This HTTP client does not support JSON POST requests".into())
+    }
+
+    fn propfind(&self, _: &Url, _: &[u8], _: &AtomicBool) -> Result<Vec<u8>, String> {
+        Err("This HTTP client does not support WebDAV browsing".into())
+    }
+
+    fn propfind_authenticated(
+        &self,
+        url: &Url,
+        body: &[u8],
+        credentials: Option<&crate::webdav::WebDavCredentials>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        if credentials.is_some() {
+            return Err("This HTTP client does not support WebDAV authentication".into());
+        }
+        self.propfind(url, body, cancel)
+    }
 }
 
 pub fn public_http_url(text: &str) -> Result<Url, String> {

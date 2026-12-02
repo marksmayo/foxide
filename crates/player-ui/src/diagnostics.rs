@@ -9,7 +9,7 @@ use std::{
 const MAX_LOG_BYTES: u64 = 512 * 1024;
 
 #[derive(Clone, Copy)]
-#[allow(dead_code)] // The path resolver is tested for all supported OSes on each host.
+#[allow(dead_code)] // Tests exercise each platform resolver on the current host.
 enum LogPlatform {
     Windows,
     MacOs,
