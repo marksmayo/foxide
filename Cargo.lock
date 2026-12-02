@@ -3857,16 +3857,20 @@ dependencies = [
  "player-services",
  "serde_json",
  "slint",
+ "tempfile",
 ]
 
 [[package]]
 name = "player-services"
 version = "0.0.1"
 dependencies = [
+ "percent-encoding",
+ "roxmltree",
  "semver",
  "serde_json",
  "sha2",
  "url",
+ "zeroize",
 ]
 
 [[package]]

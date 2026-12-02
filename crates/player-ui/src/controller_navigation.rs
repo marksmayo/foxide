@@ -8,6 +8,8 @@ use slint::{
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+const MAX_CONTROLLER_EVENTS_PER_TICK: usize = 256;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ControllerAction {
     FocusPrevious,
@@ -20,10 +22,11 @@ pub(super) enum ControllerAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ControllerEvent {
+pub(super) enum ControllerEvent {
     Connected,
     Disconnected,
     ButtonPressed(Button),
+    ButtonRepeated(Button),
 }
 
 fn translate_event(event: EventType) -> Option<ControllerEvent> {
@@ -31,7 +34,23 @@ fn translate_event(event: EventType) -> Option<ControllerEvent> {
         EventType::Connected => Some(ControllerEvent::Connected),
         EventType::Disconnected => Some(ControllerEvent::Disconnected),
         EventType::ButtonPressed(button, _) => Some(ControllerEvent::ButtonPressed(button)),
+        EventType::ButtonRepeated(button, _) => Some(ControllerEvent::ButtonRepeated(button)),
         _ => None,
+    }
+}
+
+fn process_raw_events(
+    mut next_event: impl FnMut() -> Option<EventType>,
+    mut set_status: impl FnMut(&'static str),
+    mut perform_action: impl FnMut(ControllerAction),
+) {
+    for _ in 0..MAX_CONTROLLER_EVENTS_PER_TICK {
+        let Some(raw_event) = next_event() else {
+            break;
+        };
+        if let Some(event) = translate_event(raw_event) {
+            process_controller_event(event, &mut set_status, &mut perform_action);
+        }
     }
 }
 
@@ -89,22 +108,46 @@ fn execute_action(
     }
 }
 
+#[cfg(test)]
 fn process_events(
     mut next_event: impl FnMut() -> Option<ControllerEvent>,
     mut set_status: impl FnMut(&'static str),
     mut perform_action: impl FnMut(ControllerAction),
 ) {
     while let Some(event) = next_event() {
-        match event {
-            ControllerEvent::Connected => set_status("Game controller connected"),
-            ControllerEvent::Disconnected => set_status("Game controller disconnected"),
-            ControllerEvent::ButtonPressed(button) => {
-                if let Some(action) = action_for_button(button) {
-                    perform_action(action);
-                }
+        process_controller_event(event, &mut set_status, &mut perform_action);
+    }
+}
+
+fn process_controller_event(
+    event: ControllerEvent,
+    set_status: &mut impl FnMut(&'static str),
+    perform_action: &mut impl FnMut(ControllerAction),
+) {
+    match event {
+        ControllerEvent::Connected => set_status("Game controller connected"),
+        ControllerEvent::Disconnected => set_status("Game controller disconnected"),
+        ControllerEvent::ButtonPressed(button) | ControllerEvent::ButtonRepeated(button) => {
+            if let Some(action) = action_for_button(button) {
+                perform_action(action);
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn dispatch_events_for_ui(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+    events: impl IntoIterator<Item = ControllerEvent>,
+) {
+    let mut events = events.into_iter();
+    process_events(
+        || events.next(),
+        |status| ui.set_status(status.into()),
+        |action| apply_action(ui, state, engine, action),
+    );
 }
 
 pub(super) fn apply_action(
@@ -135,22 +178,13 @@ pub(super) fn install(
     };
     let weak = ui.as_weak();
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-        process_events(
-            || {
-                gilrs
-                    .next_event()
-                    .and_then(|event| translate_event(event.event))
-            },
-            |status| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.set_status(status.into());
-                }
-            },
-            |action| {
-                if let Some(ui) = weak.upgrade() {
-                    apply_action(&ui, &state, &engine, action);
-                }
-            },
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        process_raw_events(
+            || gilrs.next_event().map(|event| event.event),
+            |status| ui.set_status(status.into()),
+            |action| apply_action(&ui, &state, &engine, action),
         );
     });
     timer
@@ -159,8 +193,8 @@ pub(super) fn install(
 #[cfg(test)]
 mod tests {
     use super::{
-        ControllerAction, ControllerEvent, action_for_button, execute_action, process_events,
-        translate_event,
+        ControllerAction, ControllerEvent, MAX_CONTROLLER_EVENTS_PER_TICK, action_for_button,
+        execute_action, process_events, process_raw_events, translate_event,
     };
     use gilrs::{Button, EventType};
     use player_ui::Action;
@@ -288,6 +322,42 @@ mod tests {
             Some(ControllerEvent::Disconnected)
         );
         assert_eq!(translate_event(EventType::Dropped), None);
+    }
+
+    #[test]
+    fn repeated_controller_buttons_repeat_the_mapped_navigation_action() {
+        let mut events = [ControllerEvent::ButtonRepeated(Button::DPadDown)].into_iter();
+        let mut actions = Vec::new();
+
+        process_events(|| events.next(), |_| {}, |action| actions.push(action));
+
+        assert_eq!(actions, [ControllerAction::FocusNext]);
+    }
+
+    #[test]
+    fn unsupported_driver_events_do_not_block_later_controller_events() {
+        let mut events = [EventType::Dropped, EventType::Connected].into_iter();
+        let mut statuses = Vec::new();
+
+        process_raw_events(|| events.next(), |status| statuses.push(status), |_| {});
+        assert_eq!(statuses, ["Game controller connected"]);
+    }
+
+    #[test]
+    fn controller_poll_bounds_unsupported_driver_backlogs_per_ui_tick() {
+        let mut polled = 0;
+        let mut actions = Vec::new();
+        process_raw_events(
+            || {
+                polled += 1;
+                Some(EventType::Dropped)
+            },
+            |_| {},
+            |action| actions.push(action),
+        );
+
+        assert!(actions.is_empty());
+        assert_eq!(polled, MAX_CONTROLLER_EVENTS_PER_TICK);
     }
 
     #[test]

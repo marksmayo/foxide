@@ -19,6 +19,20 @@ const ATTACH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) enum AttachOutcome {
     Attached(SystemMediaSession),
     RetryableNotReady,
+    RetryableFailure(String),
+    PermanentFailure(String),
+}
+
+enum AttachFailure {
+    Retryable(String),
+    Permanent(String),
+}
+
+fn classify_attach_error(error: playwire::Error) -> AttachFailure {
+    match error {
+        playwire::Error::Unavailable(message) => AttachFailure::Retryable(message),
+        error => AttachFailure::Permanent(error.to_string()),
+    }
 }
 
 pub(super) struct AttachRetry {
@@ -47,6 +61,44 @@ impl AttachRetry {
     pub(super) fn finish(&mut self) {
         self.finished = true;
     }
+
+    pub(super) fn retry_after_session_error(
+        &mut self,
+        error: playwire::Error,
+        now: Instant,
+    ) -> bool {
+        if matches!(error, playwire::Error::Unavailable(_)) {
+            self.finished = false;
+            self.next_attempt = now + ATTACH_RETRY_INTERVAL;
+            true
+        } else {
+            self.finish();
+            false
+        }
+    }
+
+    pub(super) fn observe(&mut self, outcome: &AttachOutcome) {
+        match outcome {
+            AttachOutcome::Attached(_) | AttachOutcome::PermanentFailure(_) => self.finish(),
+            AttachOutcome::RetryableNotReady | AttachOutcome::RetryableFailure(_) => {}
+        }
+    }
+}
+
+pub(super) fn recover_session_after_publish_error<T>(
+    session: &mut Option<T>,
+    retry: &mut AttachRetry,
+    error: playwire::Error,
+    now: Instant,
+) -> (bool, String) {
+    *session = None;
+    let detail = match &error {
+        playwire::Error::Unavailable(detail) => detail.clone(),
+        error => error.to_string(),
+    };
+    let message = format!("System media controls unavailable: {detail}");
+    let retryable = retry.retry_after_session_error(error, now);
+    (retryable, message)
 }
 
 fn drain_commands(receiver: &Receiver<MediaCommand>, mut apply: impl FnMut(Action)) {
@@ -60,7 +112,6 @@ fn drain_commands(receiver: &Receiver<MediaCommand>, mut apply: impl FnMut(Actio
 pub(super) struct SystemMediaSession {
     controls: MediaControls,
     identity: TrackIdentity,
-    pub(super) last_error: Option<String>,
     _command_timer: slint::Timer,
 }
 
@@ -88,11 +139,14 @@ impl TrackIdentity {
 }
 
 impl SystemMediaSession {
-    pub(super) fn publish(&mut self, snapshot: &Snapshot, state: &UiState) -> Result<(), String> {
+    pub(super) fn publish(
+        &mut self,
+        snapshot: &Snapshot,
+        state: &UiState,
+    ) -> Result<(), playwire::Error> {
         let track_id = self.identity.id_for(snapshot, state);
         self.controls
             .set_state(&playback_state(snapshot, state, &track_id))
-            .map_err(|error| error.to_string())
     }
 }
 
@@ -105,13 +159,20 @@ pub(super) fn attach(
         return Ok(AttachOutcome::RetryableNotReady);
     };
     let (sender, receiver) = mpsc::channel();
-    let controls = MediaControls::new(config, move |event| {
+    let controls = match MediaControls::new(config, move |event| {
         let Some(command) = command_for_event(event) else {
             return;
         };
         let _ = sender.send(command);
-    })
-    .map_err(|error| error.to_string())?;
+    }) {
+        Ok(controls) => controls,
+        Err(error) => {
+            return Ok(match classify_attach_error(error) {
+                AttachFailure::Retryable(message) => AttachOutcome::RetryableFailure(message),
+                AttachFailure::Permanent(message) => AttachOutcome::PermanentFailure(message),
+            });
+        }
+    };
     let weak = ui.as_weak();
     let state = state.clone();
     let engine = engine.clone();
@@ -130,7 +191,6 @@ pub(super) fn attach(
     Ok(AttachOutcome::Attached(SystemMediaSession {
         controls,
         identity: TrackIdentity::default(),
-        last_error: None,
         _command_timer: command_timer,
     }))
 }
@@ -224,7 +284,8 @@ pub(super) fn platform_config(ui: &PlayerWindow) -> Result<Option<PlayerConfig>,
 #[cfg(test)]
 mod tests {
     use super::{
-        AttachRetry, MediaCommand, TrackIdentity, command_for_event, drain_commands, playback_state,
+        AttachOutcome, AttachRetry, MediaCommand, TrackIdentity, command_for_event, drain_commands,
+        playback_state, recover_session_after_publish_error,
     };
     use player_render::Snapshot;
     use player_ui::{Action, UiState};
@@ -232,6 +293,24 @@ mod tests {
         path::PathBuf,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn unavailable_media_service_is_retryable_but_invalid_configuration_is_not() {
+        assert!(matches!(
+            super::classify_attach_error(playwire::Error::Unavailable(
+                "session bus not ready".into()
+            )),
+            super::AttachFailure::Retryable(_)
+        ));
+        assert!(matches!(
+            super::classify_attach_error(playwire::Error::Config("missing window handle".into())),
+            super::AttachFailure::Permanent(_)
+        ));
+        assert!(matches!(
+            super::classify_attach_error(playwire::Error::Unsupported),
+            super::AttachFailure::Permanent(_)
+        ));
+    }
 
     #[test]
     fn retryable_window_not_ready_state_is_rate_limited() {
@@ -242,6 +321,82 @@ mod tests {
         assert!(!retry.due(start + Duration::from_millis(50)));
         assert!(!retry.due(start + Duration::from_millis(999)));
         assert!(retry.due(start + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn attach_outcomes_keep_transient_failures_retryable_and_stop_permanent_failures() {
+        let mut retry = AttachRetry::default();
+        let start = Instant::now();
+        assert!(retry.due(start));
+
+        let transient = match super::classify_attach_error(playwire::Error::Unavailable(
+            "session bus not ready".into(),
+        )) {
+            super::AttachFailure::Retryable(message) => AttachOutcome::RetryableFailure(message),
+            super::AttachFailure::Permanent(message) => {
+                panic!("temporary service failure was classified as permanent: {message}")
+            }
+        };
+        retry.observe(&transient);
+        assert!(retry.due(start + Duration::from_secs(1)));
+
+        let permanent = match super::classify_attach_error(playwire::Error::Unsupported) {
+            super::AttachFailure::Permanent(message) => AttachOutcome::PermanentFailure(message),
+            super::AttachFailure::Retryable(message) => {
+                panic!("unsupported platform was classified as retryable: {message}")
+            }
+        };
+        retry.observe(&permanent);
+        assert!(!retry.due(start + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn an_unavailable_attached_session_is_dropped_and_retried_after_backoff() {
+        let start = Instant::now();
+        let mut retry = AttachRetry::default();
+        retry.finish();
+
+        assert!(retry.retry_after_session_error(
+            playwire::Error::Unavailable("session bus disconnected".into()),
+            start,
+        ));
+        assert!(!retry.due(start));
+        assert!(!retry.due(start + Duration::from_millis(999)));
+        assert!(retry.due(start + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn transient_publish_failure_clears_the_stale_session_before_retrying() {
+        let start = Instant::now();
+        let mut session = Some("stale controls");
+        let mut retry = AttachRetry::default();
+        retry.finish();
+
+        let (retryable, message) = recover_session_after_publish_error(
+            &mut session,
+            &mut retry,
+            playwire::Error::Unavailable("session bus disconnected".into()),
+            start,
+        );
+
+        assert!(retryable);
+        assert_eq!(
+            message,
+            "System media controls unavailable: session bus disconnected"
+        );
+        assert!(session.is_none());
+        assert!(!retry.due(start));
+        assert!(retry.due(start + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn permanent_attached_session_errors_do_not_restart_attachment_attempts() {
+        let start = Instant::now();
+        let mut retry = AttachRetry::default();
+        retry.finish();
+
+        assert!(!retry.retry_after_session_error(playwire::Error::Unsupported, start,));
+        assert!(!retry.due(start + Duration::from_secs(60)));
     }
 
     #[test]
@@ -410,5 +565,140 @@ mod tests {
                 Action::SeekAbsolute(5.0)
             ]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn mpris_session_publishes_metadata_and_routes_real_dbus_controls() {
+        use super::{SystemMediaSession, command_for_event};
+        use player_ui::system_media_controls::action_for_command;
+        use playwire::{MediaControls, PlayerConfig};
+        use std::{
+            process::Command,
+            sync::mpsc::{Receiver, channel},
+        };
+
+        const BUS: &str = "org.mpris.MediaPlayer2.FoxideMprisCi";
+        const OBJECT: &str = "/org/mpris/MediaPlayer2";
+        const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+
+        fn call(method: &str, args: &[&str]) -> String {
+            let output = Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--dest",
+                    BUS,
+                    "--object-path",
+                    OBJECT,
+                    "--method",
+                    method,
+                ])
+                .args(args)
+                .output()
+                .expect("gdbus must be installed by the native-controls workflow");
+            assert!(
+                output.status.success(),
+                "gdbus {method} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+
+        fn next_action(receiver: &Receiver<Action>) -> Action {
+            receiver
+                .recv_timeout(Duration::from_secs(2))
+                .expect("MPRIS command should reach the Foxide action path")
+        }
+
+        let (action_sender, action_receiver) = channel();
+        let controls = MediaControls::new(PlayerConfig::new("FoxideMprisCi"), move |event| {
+            if let Some(command) = command_for_event(event)
+                && let Some(action) = action_for_command(command)
+            {
+                let _ = action_sender.send(action);
+            }
+        })
+        .expect("the private D-Bus session should allow MPRIS registration");
+
+        let mut state = UiState {
+            playlist: vec![
+                PathBuf::from("first.mp3"),
+                PathBuf::from("private/current.mp3"),
+                PathBuf::from("next.mp3"),
+            ],
+            selected: 1,
+            ..UiState::default()
+        };
+        state.confirm_loaded(90.0);
+        let snapshot = Snapshot {
+            path: "C:/private/current.mp3".into(),
+            title: "MPRIS CI title".into(),
+            artist: "MPRIS CI artist".into(),
+            album: "MPRIS CI album".into(),
+            loaded: true,
+            paused: false,
+            position: 13.5,
+            duration: 90.0,
+            ..Snapshot::default()
+        };
+        let mut session = SystemMediaSession {
+            controls,
+            identity: TrackIdentity::default(),
+            _command_timer: slint::Timer::default(),
+        };
+        session
+            .publish(&snapshot, &state)
+            .expect("current track metadata should publish to MPRIS");
+
+        let playback_status = call(
+            "org.freedesktop.DBus.Properties.Get",
+            &["'org.mpris.MediaPlayer2.Player'", "'PlaybackStatus'"],
+        );
+        assert!(playback_status.contains("Playing"));
+        let metadata = call(
+            "org.freedesktop.DBus.Properties.Get",
+            &["'org.mpris.MediaPlayer2.Player'", "'Metadata'"],
+        );
+        for expected in ["MPRIS CI title", "MPRIS CI artist", "MPRIS CI album"] {
+            assert!(
+                metadata.contains(expected),
+                "missing {expected}: {metadata}"
+            );
+        }
+        assert!(
+            !metadata.contains("private"),
+            "local media paths stay private"
+        );
+
+        let can_go_next = call(
+            "org.freedesktop.DBus.Properties.Get",
+            &["'org.mpris.MediaPlayer2.Player'", "'CanGoNext'"],
+        );
+        let can_go_previous = call(
+            "org.freedesktop.DBus.Properties.Get",
+            &["'org.mpris.MediaPlayer2.Player'", "'CanGoPrevious'"],
+        );
+        let can_seek = call(
+            "org.freedesktop.DBus.Properties.Get",
+            &["'org.mpris.MediaPlayer2.Player'", "'CanSeek'"],
+        );
+        assert!(can_go_next.contains("true"));
+        assert!(can_go_previous.contains("true"));
+        assert!(can_seek.contains("true"));
+
+        for (method, expected) in [
+            ("Play", Action::SetPaused(false)),
+            ("Pause", Action::SetPaused(true)),
+            ("PlayPause", Action::TogglePause),
+            ("Next", Action::Next),
+            ("Previous", Action::Previous),
+        ] {
+            call(&format!("{PLAYER}.{method}"), &[]);
+            assert_eq!(next_action(&action_receiver), expected, "{method}");
+        }
+        call(&format!("{PLAYER}.Seek"), &["5000000"]);
+        assert_eq!(next_action(&action_receiver), Action::Seek(5.0));
     }
 }
