@@ -1,5 +1,11 @@
 # Customization acceptance
 
+## Online subtitles implementation checkpoint
+
+The draft desktop workflow uses the official [OpenSubtitles REST API](https://opensubtitles.stoplight.io/docs/opensubtitles-api) with a per-session application key. The service validates query/language/key input, caps results and response sizes, maps authentication and rate-limit errors, downloads only HTTPS links, accepts only SRT/ASS/SSA/WebVTT, rejects malformed or non-UTF-8 content, prevents overwrite, and forwards the saved subtitle to the playback engine. The desktop integration test exercises the visible result list, download, saved VTT file and add-to-playback callback through a fake provider. Service tests cover key and origin validation, cancellation, metadata filtering, safe filenames, supported formats, malformed downloads and actionable HTTP failures. The new subtitle module has 96.54% line coverage in local `cargo llvm-cov` output. This is implementation evidence only: live provider credentials, account limits and visual playback on real media remain pending, so the gap stays in progress and no medal is claimed.
+
+Implementation source: f957f4da08af3a4a1171f3ac5f5475068ba6d887.
+
 Implementation source: f957f4da08af3a4a1171f3ac5f5475068ba6d887.
 
 [Three-platform desktop acceptance](https://github.com/marksmayo/foxide/actions/runs/43972156451), [platform checks and coverage gates](https://github.com/marksmayo/foxide/actions/runs/43972156649), [native playback controls](https://github.com/marksmayo/foxide/actions/runs/43972156518), [compositor regression](https://github.com/marksmayo/foxide/actions/runs/43972156442), Windows packaging and [CodSpeed](https://github.com/marksmayo/foxide/actions/runs/43972156363) pass for the implementation source.
@@ -65,7 +71,7 @@ Report behavior only. Do not include receiver names, addresses, certificate fing
 
 ## System media controls implementation checkpoint
 
-The desktop adapter connects playwire to the existing player action/state path for Windows SMTC, macOS Now Playing, and Linux MPRIS. It attaches once the desktop engine is ready, including before a track loads, and rate-limits retries while the native window handle is not ready. It publishes title, artist, album, playback state, seek position and supported transport capabilities; OS callbacks are queued back to the Slint event loop. Local file paths and artwork URLs are withheld from system metadata. Unit tests cover idle attachment retry policy, command routing, idempotent play/pause state, metadata, stop clearing, seek limits and per-track identity. A native libmpv acceptance test and tagged fixture are wired into the Linux native-controls workflow. Draft PR #56 exact head 0a6246c passed Windows hosted SMTC metadata readback and the full Pause/Play/Next/Previous/Seek callback loop in run 46345417980; all seven exact-head workflows passed. This verifies native-session traffic on a hosted Windows runner, not manual desktop interaction. User-visible session checks remain pending across Windows, macOS, and Linux, so the gap stays in progress.
+The desktop adapter connects playwire to the existing player action/state path for Windows SMTC, macOS Now Playing, and Linux MPRIS. It attaches once the desktop engine is ready, including before a track loads, and rate-limits retries while the native window handle is not ready. It publishes title, artist, album, playback state, seek position and supported transport capabilities; OS callbacks are queued back to the Slint event loop. Local file paths and artwork URLs are withheld from system metadata. Unit tests cover idle attachment retry policy, command routing, idempotent play/pause state, metadata, stop clearing, seek limits and per-track identity. A native libmpv acceptance test and tagged fixture are wired into the Linux native-controls workflow. Local Windows desktop/UI tests and strict UI clippy pass; hosted all-platform session and coverage evidence is pending. This remains in progress until hosted OS checks and user-facing interaction are verified.
 
 ## Touch and trackpad gesture implementation checkpoint
 
@@ -73,54 +79,27 @@ The desktop video surface maps horizontal trackpad scroll and horizontal pointer
 
 ## Game controller navigation implementation checkpoint
 
-The desktop now polls standardized gamepad events and routes D-pad focus traversal, confirm/back, playback toggle and previous/next through Slint or the shared playback action path. It surfaces controller connection and disconnection events without publishing device names. Mapping tests cover supported and ignored controls; an unsupported driver event is skipped without delaying a later controller event in the same poll. A desktop integration test injects D-pad-down and South events through the shared normalized event dispatcher and confirms the focused Open then Playlist actions fire. Linux CI explicitly installs libudev development headers for the gilrs backend. This is software-injected UI evidence; physical hot-plug and focus-order behavior remains pending on supported desktop platforms.
+The desktop now polls standardized gamepad events and routes D-pad focus traversal, confirm/back, playback toggle and previous/next through Slint or the shared playback action path. It surfaces controller connection and disconnection events without publishing device names. Mapping tests cover supported and ignored controls. Linux CI explicitly installs libudev development headers for the gilrs backend. This remains in progress until physical hot-plug and focus-order behavior is verified on supported desktop platforms.
 
-## Windows physical interface acceptance checklist
-
-Use a local media file with visible video and, for media-session checks, title and artist metadata. Record each result as pass, fail, or blocked. A failure should include the visible behavior and a diagnostic-log excerpt with private paths removed.
-
-| Feature | Check | Result |
-|---|---|---|
-| Seek thumbnails | Hover at several timeline positions; preview frames match those positions and update as the pointer moves. Hovering does not seek. Clicking a position seeks there. | Pass — Windows desktop UI smoke (automated pointer input), 2026-11-26; generated local AVC clip; previews labeled 00:01/00:02, playhead held at 00:03 until click |
-| Picture in picture | Enter PiP during playback; the separate window stays above other windows, video and audio continue, and returning to the main window restores controls. Closing PiP follows the documented stop/return behavior. | Pending |
-| System media controls | With playback stopped and while playing, confirm the OS session appears and shows title/artist. Test play/pause, previous/next, seek, pause/resume state, track changes, and stopping. | Windows hosted native-session integration passed (run [46345417980](https://github.com/marksmayo/foxide/actions/runs/46345417980)); manual user-session checks pending on Windows, macOS, and Linux |
-| Trackpad/touch gestures | Verify a short drag does not seek, horizontal movement seeks in both directions, vertical movement changes volume, limits are respected, and gestures do not activate unrelated controls. Repeat on a touchscreen if available. | Pending |
-| Controller navigation | Connect and disconnect a controller during playback; verify status changes, D-pad focus order, confirm/back, play/pause, previous/next, and that unsupported buttons do nothing. | Pending |
-
-Report only behavior and the result for each row. Do not include device names, network addresses, certificate pins, account identifiers, or private media paths. Record whether each result came from a desktop UI smoke or a physical-device check; protocol and unit tests alone do not establish visible frontend behavior.
-
-
-## Windows desktop gesture smoke (2026-11-26)
-
-On the Windows development build, the generated H.264 fixture loaded and rendered. With playback paused at 0 seconds, a 40-pixel horizontal drag moved the position to 2 seconds. A 40-pixel downward drag changed volume from 100 to 95. Injected horizontal scrolling moved position from about 2.97 to 1.97 seconds, and injected vertical scrolling changed volume from 95 to 97.5. These checks exercise the desktop mouse/scroll event path only; they do not verify a physical trackpad, touchscreen, or controller. The physical acceptance checklist above remains pending, and no feature medal is claimed.
-
-
-## Exact-head workflow snapshot (2026-11-30)
-
-Current branch heads for the listed Interface, Audio, and Playback follow-ups have completed their hosted workflows successfully. The PR checks pages are linked for each exact current head. A passing CodSpeed workflow is only workflow completion; it does not establish a measured performance change.
-
-| Workstream | PR and head | Hosted checks |
-|---|---|---:|
-| Interface | [#36 ecfbc4f](https://github.com/marksmayo/foxide/pull/36/checks) | 7/7 passed |
-| Interface | [#48 006b392](https://github.com/marksmayo/foxide/pull/48/checks) | 7/7 passed |
-| Interface | [#56 0a6246c](https://github.com/marksmayo/foxide/pull/56/checks) | 7/7 passed |
-| Interface | [#43 1d45a43](https://github.com/marksmayo/foxide/pull/43/checks) | 7/7 passed |
-| Audio | [#26 c5b5181](https://github.com/marksmayo/foxide/pull/26/checks) | 7/7 passed |
-| Audio | [#27 464484d](https://github.com/marksmayo/foxide/pull/27/checks) | 7/7 passed |
-| Audio | [#28 62b7b78](https://github.com/marksmayo/foxide/pull/28/checks) | 7/7 passed |
-| Audio | [#35 dab6f84](https://github.com/marksmayo/foxide/pull/35/checks) | 8/8 passed |
-| Audio | [#42 c73dee1](https://github.com/marksmayo/foxide/pull/42/checks) | 7/7 passed |
-| Audio | [#46 311668c](https://github.com/marksmayo/foxide/pull/46/checks) | 7/7 passed |
-| Audio | [#49 e4016eb](https://github.com/marksmayo/foxide/pull/49/checks) | 7/7 passed |
-| Audio | [#51 b12e6cc](https://github.com/marksmayo/foxide/pull/51/checks) | 7/7 passed |
-| Audio | [#55 78e7c0e](https://github.com/marksmayo/foxide/pull/55/checks) | 7/7 passed |
-| Playback | [#29 6a75f8b](https://github.com/marksmayo/foxide/pull/29/checks) | 7/7 passed |
-| Playback | [#31 898c5b2](https://github.com/marksmayo/foxide/pull/31/checks) | 7/7 passed |
-| Playback | [#47 323f08b](https://github.com/marksmayo/foxide/pull/47/checks) | 7/7 passed |
-| Playback | [#52 7b9d3b8](https://github.com/marksmayo/foxide/pull/52/checks) | 7/7 passed |
-
-All listed PRs remain implementation/evidence follow-ups. Physical device or OS-session acceptance is still outstanding where each PR body states it; this snapshot does not change parity stages or medal counts.
 
 ## WebDAV browser implementation checkpoint
 
 The desktop Media menu opens an asynchronous WebDAV browser with direct-child listings and existing playback integration. Depth-one PROPFIND replies are bounded to 2 MiB, parsed with namespace-aware XML, and filtered to same-origin children of the active collection. Parent, nested, cross-origin, query-bearing, credential-bearing, and encoded-separator links are ignored. Optional Basic credentials are not saved, are zeroized when the request ends, enter curl over bounded stdin rather than its arguments or a temporary file, and are refused over remote plain HTTP. The password field is masked and cleared when the panel closes. Tests cover an authenticated local server, request depth/body, size and cancellation limits, hostile hrefs, and a software-rendered desktop flow that loads rows and refuses an out-of-collection media URL. Hosted platform checks and interaction with a real WebDAV server remain pending; this feature stays in progress without a medal.
+
+## Windows physical interface acceptance checklist
+
+Use a local media file with visible video and, for system-media checks, title and artist metadata. Record each result as pass, fail, or blocked. Remove private file paths from any log excerpt.
+
+| Feature | Check | Result |
+|---|---|---|
+| Seek thumbnails | Hover at multiple timeline positions; preview frames update while playback stays put. Click to seek. | Pass — Windows desktop smoke on generated H.264: distinct 00:01/00:02 previews while paused at 00:03; click sought to 00:02.13 |
+| Picture in picture | Enter during playback; confirm separate always-on-top window, playback continuity, return and close behavior, focus and display movement. | Pending physical focus/multi-display acceptance |
+| System media controls | Verify title/artist, play/pause, previous/next, seek, state changes and stop in OS session. | Hosted Windows SMTC session passed; manual user-visible checks on Windows, macOS and Linux pending |
+| Trackpad/touch gestures | Check short drag threshold, horizontal seek, vertical volume, clamps and control isolation on physical hardware. | Pending physical device checks |
+| Controller navigation | Check hot-plug, focus order, confirm/back, playback controls and unsupported buttons. | Pending physical device checks |
+
+The Windows gesture smoke used a generated H.264 fixture: a 40 px horizontal drag moved playback from 0 to 2 seconds; a 40 px downward drag changed volume from 100 to 95. Injected horizontal scroll moved playback from about 2.97 to 1.97 seconds, and vertical scroll changed volume from 95 to 97.5. These results cover software event dispatch, not physical trackpad/touchscreen behavior.
+
+## Subtitle acceptance refresh on 2026-12-02
+
+PR #41 is merged with all seven hosted workflows passing on its exact head `7aae91c`. On that Windows source snapshot, 22 `player-services` tests and 33 desktop UI tests passed; one Windows user-session-only system-media test was ignored. The full default-feature workspace coverage gate passed at **92.28% lines**. Live OpenSubtitles account/provider behavior and visible playback of a downloaded subtitle against real media remain unverified, so the gap stays in progress and receives no medal.

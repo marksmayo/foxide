@@ -1352,6 +1352,48 @@ fn install_controls(
 
 const MAX_LOCAL_SUBTITLE_BYTES: u64 = 1024 * 1024;
 
+fn subtitle_media_matches(state: &UiState, expected: &std::path::Path) -> bool {
+    state
+        .playlist
+        .get(state.selected)
+        .is_some_and(|current| current == expected)
+}
+
+fn install_subtitle_attachment(
+    ui: &PlayerWindow,
+    state: Rc<RefCell<UiState>>,
+    playback: Option<Rc<Engine>>,
+) {
+    let subtitle_state = state;
+    let weak_subtitles = ui.as_weak();
+    ui.on_subtitle_added(move |media_path, path| {
+        let expected_media = PathBuf::from(media_path.to_string());
+        if !subtitle_media_matches(&subtitle_state.borrow(), &expected_media) {
+            if let Some(ui) = weak_subtitles.upgrade() {
+                ui.set_subtitle_error(
+                    "The current video changed while downloading; the subtitle was saved but not added".into(),
+                );
+            }
+            return;
+        }
+        let result = playback
+            .as_ref()
+            .ok_or_else(|| "Playback engine unavailable".to_string())
+            .and_then(|engine| {
+                engine.command(vec!["sub-add".into(), path.to_string(), "select".into()])
+            });
+        if let Err(error) = result {
+            if let Some(ui) = weak_subtitles.upgrade() {
+                ui.set_subtitle_error(
+                    format!("Subtitle downloaded but could not be added: {error}").into(),
+                );
+            }
+        } else if let Some(ui) = weak_subtitles.upgrade() {
+            ui.set_subtitle_error("Subtitle downloaded and added to playback".into());
+        }
+    });
+}
+
 fn attach_subtitle_file(ui: &PlayerWindow, playback: Option<&Rc<Engine>>, path: &std::path::Path) {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => metadata,
@@ -1778,6 +1820,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_native_snapshot_ready());
         }));
     }
+    let _subtitles =
+        network_ui::install_subtitles(&ui, Arc::new(network_ui::SystemHttp), state.clone());
+    install_subtitle_attachment(&ui, state.clone(), engine.clone());
     let exit_timer = slint::Timer::default();
     if let Some(seconds) = args.quit_after {
         exit_timer.start(
