@@ -286,8 +286,8 @@ fn safe_file_name(file_name: &str, extension: &str) -> Result<String, String> {
 }
 
 fn validate_subtitle(bytes: &[u8], extension: &str) -> Result<(), String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "Subtitle file is not valid UTF-8")?;
-    let text = text.trim_start_matches('\u{feff}').trim();
+    let decoded = decode_subtitle_text(bytes)?;
+    let text = decoded.trim_start_matches('\u{feff}').trim();
     let valid = match extension {
         "vtt" => text.starts_with("WEBVTT"),
         "ass" | "ssa" => text.contains("[Script Info]") && text.contains("Dialogue:"),
@@ -303,6 +303,27 @@ fn validate_subtitle(bytes: &[u8], extension: &str) -> Result<(), String> {
         return Err("Downloaded file does not look like a valid subtitle".into());
     }
     Ok(())
+}
+
+fn decode_subtitle_text(bytes: &[u8]) -> Result<String, String> {
+    if let Some(bytes) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        decode_utf16(bytes, u16::from_le_bytes)
+    } else if let Some(bytes) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        decode_utf16(bytes, u16::from_be_bytes)
+    } else {
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| "Subtitle file is not valid UTF-8".into())
+    }
+}
+
+fn decode_utf16(bytes: &[u8], decode_unit: impl Fn([u8; 2]) -> u16) -> Result<String, String> {
+    let (pairs, trailing) = bytes.as_chunks::<2>();
+    if !trailing.is_empty() {
+        return Err("Subtitle file is not valid UTF-16".into());
+    }
+    let units: Vec<_> = pairs.iter().copied().map(decode_unit).collect();
+    String::from_utf16(&units).map_err(|_| "Subtitle file is not valid UTF-16".into())
 }
 
 #[cfg(test)]
@@ -398,6 +419,21 @@ mod tests {
         assert!(validate_subtitle(b"WEBVTT\0invalid", "vtt").is_err());
         assert!(validate_subtitle(b"[Script Info]\nDialogue: hello", "ass").is_ok());
         assert!(validate_subtitle(b"1\n00:00:01 --> 00:00:02\nHello\n\n", "srt").is_ok());
+    }
+
+    #[test]
+    fn subtitle_validation_accepts_utf16_srt_with_a_byte_order_mark() {
+        let text = "1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+
+        assert!(validate_subtitle(&bytes, "srt").is_ok());
+
+        let mut big_endian = vec![0xfe, 0xff];
+        big_endian.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        assert!(validate_subtitle(&big_endian, "srt").is_ok());
+        assert!(validate_subtitle(&[0xff, 0xfe, b'1'], "srt").is_err());
+        assert!(validate_subtitle(&[0xff, 0xfe, 0x00, 0xd8], "srt").is_err());
     }
 
     #[test]
