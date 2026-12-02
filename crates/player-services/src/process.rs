@@ -1,6 +1,7 @@
 use std::{
     ffi::OsString,
-    io::{Read, Write},
+    io::Read,
+    io::Write,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -87,7 +88,11 @@ pub fn run_bounded_with_input(
     if cancel.load(Ordering::Acquire) {
         return Err("Operation cancelled".into());
     }
-    if limits.timeout.is_zero() || limits.stdout > 64 * 1024 * 1024 || limits.stderr > 1024 * 1024 {
+    if limits.timeout.is_zero()
+        || limits.stdout > 64 * 1024 * 1024
+        || limits.stderr > 1024 * 1024
+        || input.is_some_and(|bytes| bytes.len() > 4096)
+    {
         return Err("Invalid process limits".into());
     }
     let executable = trusted_executable(executable)?;
@@ -107,10 +112,11 @@ pub fn run_bounded_with_input(
         command.creation_flags(0x08000000);
     } // CREATE_NO_WINDOW
     let mut child = OwnedChild(command.spawn().map_err(|e| e.to_string())?);
-    if let Some(input) = input {
-        let mut stdin = child.0.stdin.take().ok_or("Missing input pipe")?;
-        stdin.write_all(input).map_err(|e| e.to_string())?;
-    }
+    let input_writer = input.map(|input| {
+        let input = input.to_vec();
+        let mut stdin = child.0.stdin.take().expect("Piped stdin is available");
+        std::thread::spawn(move || stdin.write_all(&input))
+    });
     let (sender, receiver) = mpsc::channel();
     let mut readers = Vec::new();
     for (stdout, pipe, limit) in [
@@ -166,6 +172,12 @@ pub fn run_bounded_with_input(
                 reader.join().map_err(|_| "Output reader failed")?;
             }
             let (stdout, stderr) = (std::mem::take(stdout), std::mem::take(stderr));
+            if let Some(writer) = input_writer {
+                writer
+                    .join()
+                    .map_err(|_| "Input writer failed")?
+                    .map_err(|error| format!("Could not write tool input: {error}"))?;
+            }
             if !status.success() {
                 return Err(format!(
                     "Tool exited with {status}: {}",
