@@ -55,8 +55,8 @@
       "id": "online_subtitles",
       "name": "Search and download subtitles",
       "group": "Subtitles",
-      "stage": "in_progress",
-      "acceptance": "Draft implementation uses the official OpenSubtitles REST API with a user-entered per-session application key, language-filtered search, bounded results, actionable authentication/rate-limit errors, HTTPS-only file downloads, text-format validation, and save-and-add playback behavior. Deterministic service and desktop callback tests cover search through the visible result list to subtitle activation. Real provider credentials, current provider account/rate behavior, and visible playback on a real media file remain unverified; no medal is claimed."
+      "stage": "queued",
+      "acceptance": "Needs provider credentials, account/rate-limit handling and subtitle download validation."
     },
     {
       "id": "youtube_urls",
@@ -223,8 +223,8 @@
       "id": "audio_transcode",
       "name": "Audio conversion or transcoding",
       "group": "Editing",
-      "stage": "queued",
-      "acceptance": "Needs an export codec/profile API and safe output-file handling."
+      "stage": "in_progress",
+      "acceptance": "A draft Audio menu flow is being built for local-file export to WAV PCM16 or FLAC through libmpv encoding, with a save dialog, extension checks, temporary staging, and no-clobber destination creation. Output integrity and destination safety have automated tests; native format conversion still needs the hosted libmpv encoder acceptance run. Streaming sources and formats beyond WAV/FLAC are not claimed."
     },
     {
       "id": "cd_rip",
@@ -356,3 +356,4 @@
     "windows": "https://github.com/marksmayo/foxide/actions/runs/43972156451/job/133666802683"
   }
 }
+
