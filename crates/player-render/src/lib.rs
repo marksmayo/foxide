@@ -18,7 +18,7 @@ pub use native::windows_runtime_missing;
 #[cfg(feature = "desktop")]
 pub use native::{AudioExportFormat, export_audio};
 #[cfg(feature = "desktop")]
-pub use native::{Engine, Snapshot, Track};
+pub use native::{Chapter, Engine, Snapshot, Track};
 #[cfg(feature = "desktop")]
 pub use thumbnails::ThumbnailController;
 

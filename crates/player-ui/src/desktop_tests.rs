@@ -1538,7 +1538,70 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         }),
     };
     let controls = Rc::new(RefCell::new(UiState::default()));
-    install_controls_with_audio_export_services(&ui, &controls, &None, audio_export_services);
+    controls.borrow_mut().playlist.push(audio_source.clone());
+    controls.borrow_mut().confirm_loaded(60.0);
+    let intro_snapshot = Snapshot {
+        path: player_core::external_path(audio_source.clone())
+            .to_string_lossy()
+            .into_owned(),
+        imdb_id: "tt0903747".into(),
+        season: "1".into(),
+        episode: "2".into(),
+        loaded: true,
+        position: 2.0,
+        duration: 60.0,
+        chapters: vec![
+            player_render::Chapter {
+                title: "Previously On".into(),
+                start: 0.0,
+            },
+            player_render::Chapter {
+                title: "Episode".into(),
+                start: 12.0,
+            },
+        ]
+        .into(),
+        ..Snapshot::default()
+    };
+    let mut intro_previous = Snapshot::default();
+    let intro_generation = Cell::new(0);
+    refresh(
+        &ui,
+        &controls,
+        &intro_generation,
+        &intro_snapshot,
+        &mut intro_previous,
+    );
+    assert!(ui.get_skip_intro_available());
+    let intro_actions = Rc::new(RefCell::new(Vec::new()));
+    let captured_intro_actions = intro_actions.clone();
+    let intro_state = controls.clone();
+    let intro_window = ui.as_weak();
+    let _pip_window = install_controls_with_services(
+        &ui,
+        &controls,
+        &None,
+        Rc::new(RefCell::new(None)),
+        Arc::new(|_, _| Ok(None)),
+        Rc::new(move || Some(intro_snapshot.clone())),
+        Rc::new(move |action| {
+            captured_intro_actions.borrow_mut().push(action.clone());
+            if let Some(ui) = intro_window.upgrade() {
+                dispatch(&ui, &intro_state, &None, action);
+            }
+        }),
+        audio_export_services,
+    );
+    ui.invoke_action("skip-intro".into(), 0.0);
+    assert_eq!(
+        &*intro_actions.borrow(),
+        &[Action::SeekAbsolute(12.0)],
+        "the visible Skip intro action seeks to the end of the marked chapter"
+    );
+    controls.borrow_mut().playlist.clear();
+    controls.borrow_mut().loaded = false;
+    ui.set_loaded(false);
+    ui.set_skip_intro_available(false);
     ui.invoke_open_url("file:///not-an-online-stream".into());
     assert!(ui.get_status().contains("HTTP"));
     ui.invoke_open_url("https://example.org/movie.mp4".into());
