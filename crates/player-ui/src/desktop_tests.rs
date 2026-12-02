@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn audio_export_menu_actions_select_only_supported_output_profiles() {
+    assert_eq!(
+        audio_export_format_for_action("export-audio-wav"),
+        Some(AudioExportFormat::WavPcm16)
+    );
+    assert_eq!(
+        audio_export_format_for_action("export-audio-flac"),
+        Some(AudioExportFormat::Flac)
+    );
+    assert_eq!(audio_export_format_for_action("export-audio-mp3"), None);
+}
+
+#[test]
 fn benchmark_startup_is_explicit_and_preserves_speed_and_pause() {
     let args = Args::try_parse_from([
         "foxide-desktop",
@@ -90,7 +103,7 @@ fn capture_customization(ui: &PlayerWindow, window: &MinimalSoftwareWindow, name
 }
 
 #[test]
-fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
+fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     let rendered_windows = Rc::new(RefCell::new(Vec::new()));
     let (event_sender, event_receiver) = std::sync::mpsc::channel();
     slint::platform::set_platform(Box::new(TestPlatform(
@@ -1102,6 +1115,63 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
         Arc::new(RadioFixture),
         player_services::RadioDirectory::new("https://radio.example.org").unwrap(),
     );
+    struct UpnpFixture;
+    impl player_services::HttpClient for UpnpFixture {
+        fn get(
+            &self,
+            _: &player_services::Url,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            Ok(br#"<root xmlns="urn:schemas-upnp-org:device-1-0"><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>/control</controlURL></service></serviceList></device></root>"#.to_vec())
+        }
+        fn post(
+            &self,
+            _: &player_services::Url,
+            _: &str,
+            _: &str,
+            _: &[u8],
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Vec<u8>, String> {
+            Ok(br#"<s:Envelope xmlns:s="urn:s"><s:Body><u:BrowseResponse xmlns:u="urn:u"><Result>&lt;DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/"&gt;&lt;container id="albums" parentID="0"&gt;&lt;dc:title&gt;Albums&lt;/dc:title&gt;&lt;/container&gt;&lt;item id="track" parentID="0"&gt;&lt;dc:title&gt;Track&lt;/dc:title&gt;&lt;res&gt;http://192.168.1.20:8200/track.mp3&lt;/res&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;</Result></u:BrowseResponse></s:Body></s:Envelope>"#.to_vec())
+        }
+    }
+    network_ui::install_upnp_with_discovery(
+        &ui,
+        Arc::new(UpnpFixture),
+        Arc::new(|_| {
+            Ok(vec![
+                player_services::Url::parse("http://192.168.1.20:8200/device.xml").unwrap(),
+            ])
+        }),
+    );
+    ui.set_panel("upnp".into());
+    ui.invoke_upnp_open("http://192.168.1.20:8200/device.xml".into());
+    let pump_upnp = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while ui.get_upnp_busy() && std::time::Instant::now() < deadline {
+            if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+                event();
+            }
+        }
+        assert!(!ui.get_upnp_busy(), "UPnP browse must complete");
+    };
+    pump_upnp();
+    assert_eq!(ui.get_upnp_items().row_count(), 2);
+    assert!(ui.get_upnp_items().row_data(0).unwrap().folder);
+    assert_eq!(
+        ui.get_upnp_items().row_data(1).unwrap().url,
+        "http://192.168.1.20:8200/track.mp3"
+    );
+    ui.invoke_upnp_browse("albums".into());
+    pump_upnp();
+    assert_eq!(ui.get_upnp_items().row_count(), 2);
+    ui.invoke_upnp_discover();
+    pump_upnp();
+    assert_eq!(
+        ui.get_upnp_device_url(),
+        "http://192.168.1.20:8200/device.xml"
+    );
+    assert_eq!(ui.get_upnp_items().row_count(), 2);
     let pump_radio = || {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while ui.get_radio_busy() && std::time::Instant::now() < deadline {
@@ -1301,8 +1371,33 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
         "Paused · 1.50×",
         "A newly loaded file replaces the opening status even when pause and speed are unchanged"
     );
+    let audio_scratch = std::env::temp_dir().join(format!(
+        "foxide-audio-export-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&audio_scratch).unwrap();
+    let audio_source = audio_scratch.join("source.wav");
+    let audio_destination = audio_scratch.join("saved.wav");
+    std::fs::write(&audio_source, b"source media").unwrap();
+    let selected_audio_destination = audio_destination.clone();
+    let audio_export_services = AudioExportServices {
+        choose_destination: Arc::new(move |name, extension| {
+            assert_eq!(name, "source");
+            assert_eq!(extension, "wav");
+            Some(selected_audio_destination.clone())
+        }),
+        export: Arc::new(|source, destination, format| {
+            assert_eq!(format, AudioExportFormat::WavPcm16);
+            assert_eq!(std::fs::read(source).unwrap(), b"source media");
+            std::fs::write(destination, b"encoded WAV").map_err(|error| error.to_string())
+        }),
+    };
     let controls = Rc::new(RefCell::new(UiState::default()));
-    install_controls(&ui, &controls, &None);
+    install_controls_with_audio_export_services(&ui, &controls, &None, audio_export_services);
     ui.invoke_open_url("file:///not-an-online-stream".into());
     assert!(ui.get_status().contains("HTTP"));
     ui.invoke_open_url("https://example.org/movie.mp4".into());
@@ -1655,6 +1750,26 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
         }
     }
     assert_eq!(ui.get_update_status(), "Foxide is up to date.");
+    {
+        let mut state = controls.borrow_mut();
+        state.playlist = vec![audio_source.clone()];
+        state.selected = 0;
+        state.confirm_loaded(1.0);
+    }
+    ui.set_loaded(true);
+    ui.invoke_action("export-audio-wav".into(), 0.0);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while ui.get_status() != "Audio export saved: saved.wav" && std::time::Instant::now() < deadline
+    {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+
+    assert_eq!(ui.get_status(), "Audio export saved: saved.wav");
+    assert_eq!(std::fs::read(&audio_destination).unwrap(), b"encoded WAV");
+    std::fs::remove_dir_all(audio_scratch).unwrap();
 
     struct WebDavFixture;
     impl player_services::HttpClient for WebDavFixture {
