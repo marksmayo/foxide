@@ -143,7 +143,7 @@ impl SubtitleProvider {
         if download_url.scheme() != "https" {
             return Err("Subtitle download links must use HTTPS".into());
         }
-        let bytes = client
+        let downloaded = client
             .get_bounded(&download_url, SUBTITLE_RESPONSE_LIMIT, cancel)
             .map_err(|error| {
                 let lower = error.to_ascii_lowercase();
@@ -157,10 +157,13 @@ impl SubtitleProvider {
                 }
             })?;
         check_cancelled(cancel)?;
-        if bytes.is_empty() || bytes.len() > SUBTITLE_RESPONSE_LIMIT {
+        if downloaded.is_empty() || downloaded.len() > SUBTITLE_RESPONSE_LIMIT {
             return Err("Downloaded subtitle size is invalid".into());
         }
-        validate_subtitle(&bytes, extension)?;
+        let bytes = validate_subtitle(&downloaded, extension)?;
+        if bytes.len() > SUBTITLE_RESPONSE_LIMIT {
+            return Err("Downloaded subtitle exceeds the 1 MiB per-file limit".into());
+        }
 
         let file_name = safe_file_name(&subtitle.file_name, extension)?;
         std::fs::create_dir_all(directory).map_err(|_| "Could not create the subtitle folder")?;
@@ -285,7 +288,7 @@ fn safe_file_name(file_name: &str, extension: &str) -> Result<String, String> {
     Ok(name.into())
 }
 
-fn validate_subtitle(bytes: &[u8], extension: &str) -> Result<(), String> {
+fn validate_subtitle(bytes: &[u8], extension: &str) -> Result<Vec<u8>, String> {
     let decoded = decode_subtitle_text(bytes)?;
     let text = decoded.trim_start_matches('\u{feff}').trim();
     let valid = match extension {
@@ -302,7 +305,7 @@ fn validate_subtitle(bytes: &[u8], extension: &str) -> Result<(), String> {
     if !valid || text.chars().any(|character| character == '\0') {
         return Err("Downloaded file does not look like a valid subtitle".into());
     }
-    Ok(())
+    Ok(decoded.into_bytes())
 }
 
 fn decode_subtitle_text(bytes: &[u8]) -> Result<String, String> {
@@ -434,6 +437,34 @@ mod tests {
         assert!(validate_subtitle(&big_endian, "srt").is_ok());
         assert!(validate_subtitle(&[0xff, 0xfe, b'1'], "srt").is_err());
         assert!(validate_subtitle(&[0xff, 0xfe, 0x00, 0xd8], "srt").is_err());
+    }
+
+    #[test]
+    fn downloaded_utf16_srt_is_saved_as_utf8_for_playback() {
+        let text = "1\r\n00:00:01,000 --> 00:00:02,000\r\nCafé\r\n";
+        let mut subtitle_bytes = vec![0xff, 0xfe];
+        subtitle_bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        let http = FixedHttp {
+            get_bytes: subtitle_bytes,
+            post_bytes: br#"{"link":"https://cdn.example/sub.srt"}"#.to_vec(),
+        };
+        let directory =
+            std::env::temp_dir().join(format!("foxide-subtitles-utf16-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let path = SubtitleProvider::opensubtitles()
+            .download_to(
+                &http,
+                "key",
+                &subtitle("123", "Film.en.srt"),
+                &directory,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
