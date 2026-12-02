@@ -386,7 +386,7 @@ pub struct UiState {
     pub selected: usize,
     pub playlist_visible: bool,
     pub fullscreen: bool,
-    pub panorama_angles: Option<(f64, f64)>,
+    pub panorama_angles: Option<(f32, f32)>,
 }
 
 impl Action {
@@ -716,17 +716,24 @@ impl UiState {
                 let Some((yaw, pitch)) = self.panorama_angles else {
                     return Vec::new();
                 };
-                let yaw = (yaw + delta + 180.0).rem_euclid(360.0) - 180.0;
+                let yaw = (f64::from(yaw) + delta + 180.0).rem_euclid(360.0) - 180.0;
+                let yaw = yaw as f32;
                 self.panorama_angles = Some((yaw, pitch));
-                vec![Effect::Engine(panorama_filter_command(yaw, pitch))]
+                vec![Effect::Engine(panorama_filter_command(
+                    f64::from(yaw),
+                    f64::from(pitch),
+                ))]
             }
             VideoControl::PanoramaPitch(delta) => {
                 let Some((yaw, pitch)) = self.panorama_angles else {
                     return Vec::new();
                 };
-                let pitch = (pitch + delta).clamp(-89.0, 89.0);
+                let pitch = (f64::from(pitch) + delta).clamp(-89.0, 89.0) as f32;
                 self.panorama_angles = Some((yaw, pitch));
-                vec![Effect::Engine(panorama_filter_command(yaw, pitch))]
+                vec![Effect::Engine(panorama_filter_command(
+                    f64::from(yaw),
+                    f64::from(pitch),
+                ))]
             }
             _ => Vec::new(),
         }
@@ -803,10 +810,11 @@ mod tests {
             assert!(matches!(&effects[..], [Effect::Engine(args)] if args[2].contains(expected)));
         }
         state.dispatch_video_control(VideoControl::from_ui_action("panorama-360", 1.0).unwrap());
-        state.dispatch_video_control(VideoControl::from_ui_action("panorama-yaw", -12.0).unwrap());
+        state
+            .dispatch_video_control(VideoControl::from_ui_action("panorama-yaw", -12.125).unwrap());
         state
             .dispatch_video_control(VideoControl::from_ui_action("panorama-pitch", 120.0).unwrap());
-        assert_eq!(state.panorama_angles, Some((-12.0, 89.0)));
+        assert_eq!(state.panorama_angles, Some((-12.125, 89.0)));
         assert!(VideoControl::from_ui_action("panorama-yaw", 181.0).is_none());
         assert_eq!(
             state
