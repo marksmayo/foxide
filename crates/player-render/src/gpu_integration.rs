@@ -563,7 +563,8 @@ fn audio_visualization_renders_changing_waveform_pixels() {
                 })
                 .unwrap_or((1, 1))
         },
-        move |frame| {
+        || false,
+        move |frame, _| {
             if let Some(window) = weak_image.upgrade() {
                 let size = frame.size();
                 image_samples.borrow_mut().4 = (size.width, size.height);
