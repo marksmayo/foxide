@@ -1,19 +1,23 @@
 mod controller_navigation;
 mod picture_in_picture;
 mod profile_ui;
+mod runtime_setup;
 mod shader_ui;
 mod system_media;
 use clap::Parser;
 use player_cast::{CastController, CastEvent, CastOptions, CertificatePin};
-use player_render::{Engine, Snapshot};
+use player_render::{AudioExportFormat, Engine, Snapshot};
 use player_settings::Preferences;
-use player_ui::{Action, Effect, UiState, VideoControl};
+use player_ui::{Action, DiscKind, DiscNavigationAction, Effect, UiState, VideoControl};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 // Only pinned Slint compiler output may use its generated vtable unsafe code.
@@ -138,15 +142,70 @@ fn update_queue(ui: &PlayerWindow, state: &UiState) {
     ui.set_queue(ModelRc::new(VecModel::from(rows)));
 }
 
+fn send_disc_commands(ui: &PlayerWindow, engine: &Option<Rc<Engine>>, effects: Vec<Effect>) {
+    for effect in effects {
+        let Effect::Engine(args) = effect else {
+            debug_assert!(false, "disc actions must produce engine commands only");
+            continue;
+        };
+        match engine {
+            Some(engine) => {
+                if let Err(error) = engine.command(args) {
+                    ui.set_status(error.into());
+                }
+            }
+            None => ui.set_status("Playback engine unavailable — see setup instructions".into()),
+        }
+    }
+}
+
+fn dispatch_disc_open(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+    kind: DiscKind,
+    device: PathBuf,
+) {
+    let mut state = state.borrow_mut();
+    let effects = state.open_disc(kind, device);
+    ui.set_disc_playback(true);
+    ui.set_queue_filter("".into());
+    update_queue(ui, &state);
+    ui.set_status("Opening media…".into());
+    ui.set_selected_row(state.selected as i32);
+    ui.set_queue_visible(state.playlist_visible);
+    ui.set_fullscreen_mode(state.fullscreen);
+    ui.set_loaded(state.loaded);
+    ui.set_cast_available(false);
+    send_disc_commands(ui, engine, effects);
+}
+
+fn dispatch_disc_navigation(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+    action: DiscNavigationAction,
+) {
+    let effects = state.borrow().disc_navigation(action);
+    send_disc_commands(ui, engine, effects);
+}
+
 fn dispatch(
     ui: &PlayerWindow,
     state: &Rc<RefCell<UiState>>,
     engine: &Option<Rc<Engine>>,
     action: Action,
 ) {
+    let disc_playback = match &action {
+        Action::Open(_) | Action::Select(_) | Action::Stop => Some(false),
+        _ => None,
+    };
     let queue_changed = matches!(action, Action::Open(_));
     let mut state = state.borrow_mut();
     let effects = state.dispatch(action);
+    if let Some(disc_playback) = disc_playback {
+        ui.set_disc_playback(disc_playback);
+    }
     if queue_changed {
         ui.set_queue_filter("".into());
         update_queue(ui, &state);
@@ -270,6 +329,51 @@ fn open_dialog(weak: slint::Weak<PlayerWindow>, subtitle: bool) {
     });
 }
 
+fn open_disc_dialog(weak: slint::Weak<PlayerWindow>, kind: DiscKind) {
+    std::thread::spawn(move || {
+        let title = match kind {
+            DiscKind::Dvd => "Choose a DVD folder",
+            DiscKind::BluRay => "Choose a Blu-ray folder",
+        };
+        let folder = futures_lite::future::block_on(
+            rfd::AsyncFileDialog::new().set_title(title).pick_folder(),
+        );
+        let Some(folder) = folder else { return };
+        let path = folder.path().to_path_buf();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if let Some(path) = path.to_str() {
+                ui.invoke_disc_picked(matches!(kind, DiscKind::BluRay), path.into());
+            } else {
+                ui.set_status("Disc folder path must be valid Unicode".into());
+            }
+        });
+    });
+}
+
+fn open_disc_image_dialog(weak: slint::Weak<PlayerWindow>, kind: DiscKind) {
+    std::thread::spawn(move || {
+        let title = match kind {
+            DiscKind::Dvd => "Choose a DVD ISO image",
+            DiscKind::BluRay => "Choose a Blu-ray ISO image",
+        };
+        let file = futures_lite::future::block_on(
+            rfd::AsyncFileDialog::new()
+                .set_title(title)
+                .add_filter("ISO disc image", &["iso"])
+                .pick_file(),
+        );
+        let Some(file) = file else { return };
+        let path = file.path().to_path_buf();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if let Some(path) = path.to_str() {
+                ui.invoke_disc_picked(matches!(kind, DiscKind::BluRay), path.into());
+            } else {
+                ui.set_status("Disc image path must be valid Unicode".into());
+            }
+        });
+    });
+}
+
 fn refresh(
     ui: &PlayerWindow,
     state: &Rc<RefCell<UiState>>,
@@ -389,7 +493,7 @@ fn refresh(
         || snapshot.error != previous.error
         || ui.get_diagnostics() == "No media loaded"
     {
-        ui.set_diagnostics(format!("Video renderer: shared OpenGL texture\nRequested decoder: auto-safe\nActive decoder: {}\n\nHardware decoding does not by itself certify zero-copy.\nNative GPU/power acceptance remains platform-specific.\n\n{}", if snapshot.hwdec.is_empty() { "not active" } else { &snapshot.hwdec }, snapshot.error).into());
+        ui.set_diagnostics(format!("Video renderer: shared OpenGL texture\r\nRequested decoder: auto-safe\r\nActive decoder: {}\r\n\r\nHardware decoding does not by itself certify zero-copy.\r\nNative GPU/power acceptance remains platform-specific.\r\n\r\n{}", if snapshot.hwdec.is_empty() { "not active" } else { &snapshot.hwdec }, snapshot.error).into());
     }
     *previous = snapshot.clone();
 }
@@ -445,9 +549,9 @@ fn apply_preferences(
         .bindings()
         .map(|(key, action)| format!("{key}  —  {action}"))
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\r\n");
     shortcut_help.push_str(
-        "\n\nGame controller\nD-pad: move focus · South (A/Cross): select · East/Select: back\nStart: play/pause · Left/right shoulder: previous/next",
+        "\r\n\r\nGame controller\r\nD-pad: move focus · South (A/Cross): select · East/Select: back\r\nStart: play/pause · Left/right shoulder: previous/next",
     );
     ui.set_shortcut_help(shortcut_help.into());
     if ui.get_compact_mode() != preferences.compact() {
@@ -1132,8 +1236,122 @@ fn install_cast_with_discovery(
     });
 }
 
-fn install_controls(ui: &PlayerWindow, state: &Rc<RefCell<UiState>>, engine: &Option<Rc<Engine>>) {
+fn audio_export_format_for_action(action: &str) -> Option<AudioExportFormat> {
+    match action {
+        "export-audio-wav" => Some(AudioExportFormat::WavPcm16),
+        "export-audio-flac" => Some(AudioExportFormat::Flac),
+        _ => None,
+    }
+}
+
+#[derive(Clone)]
+struct AudioExportServices {
+    choose_destination: Arc<dyn Fn(String, String) -> Option<PathBuf> + Send + Sync>,
+    export: Arc<dyn Fn(PathBuf, PathBuf, AudioExportFormat) -> Result<(), String> + Send + Sync>,
+}
+
+fn system_audio_export_services() -> AudioExportServices {
+    AudioExportServices {
+        choose_destination: Arc::new(|name, extension| {
+            let filter = match extension.as_str() {
+                "wav" => "WAV audio",
+                "flac" => "FLAC audio",
+                _ => "Audio",
+            };
+            futures_lite::future::block_on(
+                rfd::AsyncFileDialog::new()
+                    .set_title("Export audio")
+                    .set_file_name(format!("{name}.{extension}"))
+                    .add_filter(filter, &[extension.as_str()])
+                    .save_file(),
+            )
+            .map(|file| file.path().to_path_buf())
+        }),
+        export: Arc::new(|source, destination, format| {
+            player_render::export_audio(&source, &destination, format)
+        }),
+    }
+}
+
+fn begin_audio_export(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    format: AudioExportFormat,
+    active: Arc<AtomicBool>,
+    services: AudioExportServices,
+) {
+    if active.swap(true, Ordering::AcqRel) {
+        ui.set_status("An audio export is already running".into());
+        return;
+    }
+    let source = {
+        let state = state.borrow();
+        state
+            .loaded
+            .then(|| state.playlist.get(state.selected))
+            .flatten()
+            .filter(|path| path.is_file())
+            .cloned()
+    };
+    let Some(source) = source else {
+        active.store(false, Ordering::Release);
+        ui.set_status("Audio export requires a loaded local media file".into());
+        return;
+    };
+    let extension = match format {
+        AudioExportFormat::WavPcm16 => "wav",
+        AudioExportFormat::Flac => "flac",
+    };
+    let name = source
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("audio-export")
+        .to_owned();
+    let weak = ui.as_weak();
+    ui.set_status(format!("Choose a destination for the {extension} export…").into());
+    std::thread::spawn(move || {
+        let destination = (services.choose_destination)(name, extension.to_owned());
+        let result = match destination {
+            Some(destination) => {
+                let path = destination;
+                let progress_window = weak.clone();
+                let _ = progress_window.upgrade_in_event_loop(move |ui| {
+                    ui.set_status("Exporting audio…".into());
+                });
+                (services.export)(source, path.clone(), format).map(|()| {
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+            }
+            None => Err("Audio export cancelled".into()),
+        };
+        active.store(false, Ordering::Release);
+        let _ = weak.upgrade_in_event_loop(move |ui| match result {
+            Ok(name) => ui.set_status(format!("Audio export saved: {name}").into()),
+            Err(error) => ui.set_status(error.into()),
+        });
+    });
+}
+
+fn install_controls(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+) -> Rc<RefCell<Option<PlayerWindow>>> {
+    install_controls_with_audio_export_services(ui, state, engine, system_audio_export_services())
+}
+
+fn install_controls_with_audio_export_services(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+    audio_export_services: AudioExportServices,
+) -> Rc<RefCell<Option<PlayerWindow>>> {
     let pip_mode = Rc::new(RefCell::new(picture_in_picture::PictureInPictureMode::Main));
+    let pip_window = Rc::new(RefCell::new(None));
+    let export_active = Arc::new(AtomicBool::new(false));
     let filter_state = state.clone();
     let filter_window = ui.as_weak();
     ui.on_filter_queue(move |query| {
@@ -1142,16 +1360,41 @@ fn install_controls(ui: &PlayerWindow, state: &Rc<RefCell<UiState>>, engine: &Op
             update_queue(&ui, &filter_state.borrow());
         }
     });
-    let (weak, controller, playback, pip_mode) =
-        (ui.as_weak(), state.clone(), engine.clone(), pip_mode);
+    let (weak, controller, playback, pip_mode, pip_slot, export_active, audio_export_services) = (
+        ui.as_weak(),
+        state.clone(),
+        engine.clone(),
+        pip_mode,
+        pip_window.clone(),
+        export_active,
+        audio_export_services,
+    );
     ui.on_action(move |name, value| {
         let Some(ui) = weak.upgrade() else { return };
         if let Some(control) = VideoControl::from_ui_action(name.as_str(), value as f64) {
             dispatch_video_control(&ui, &controller, &playback, control);
             return;
         }
+        if let Some(format) = audio_export_format_for_action(name.as_str()) {
+            begin_audio_export(
+                &ui,
+                &controller,
+                format,
+                export_active.clone(),
+                audio_export_services.clone(),
+            );
+            return;
+        }
+        if let Some(navigation) = DiscNavigationAction::from_ui_action(name.as_str()) {
+            if ui.get_loaded() && ui.get_disc_playback() {
+                dispatch_disc_navigation(&ui, &controller, &playback, navigation);
+            }
+            return;
+        }
         if name == "picture-in-picture" {
-            toggle_picture_in_picture(&ui, &pip_mode);
+            if let Err(error) = toggle_picture_in_picture(&ui, &pip_mode, &pip_slot) {
+                ui.set_status(error.into());
+            }
             return;
         }
         if matches!(
@@ -1172,6 +1415,22 @@ fn install_controls(ui: &PlayerWindow, state: &Rc<RefCell<UiState>>, engine: &Op
             }
             "open" | "subtitle-file" => {
                 open_dialog(weak.clone(), name == "subtitle-file");
+                return;
+            }
+            "open-dvd-folder" => {
+                open_disc_dialog(weak.clone(), DiscKind::Dvd);
+                return;
+            }
+            "open-bluray-folder" => {
+                open_disc_dialog(weak.clone(), DiscKind::BluRay);
+                return;
+            }
+            "open-dvd-image" => {
+                open_disc_image_dialog(weak.clone(), DiscKind::Dvd);
+                return;
+            }
+            "open-bluray-image" => {
+                open_disc_image_dialog(weak.clone(), DiscKind::BluRay);
                 return;
             }
             "pause" => Action::TogglePause,
@@ -1229,9 +1488,67 @@ fn install_controls(ui: &PlayerWindow, state: &Rc<RefCell<UiState>>, engine: &Op
             }
         }
     });
+    let (weak, controller, playback) = (ui.as_weak(), state.clone(), engine.clone());
+    ui.on_disc_picked(move |is_bluray, path| {
+        let Some(ui) = weak.upgrade() else { return };
+        let kind = if is_bluray {
+            DiscKind::BluRay
+        } else {
+            DiscKind::Dvd
+        };
+        let device = PathBuf::from(path.as_str());
+        if let Err(error) = kind.validate_source(&device) {
+            ui.set_status(error.into());
+            return;
+        }
+        dispatch_disc_open(&ui, &controller, &playback, kind, device);
+    });
+    pip_window
 }
 
 const MAX_LOCAL_SUBTITLE_BYTES: u64 = 1024 * 1024;
+
+fn subtitle_media_matches(state: &UiState, expected: &std::path::Path) -> bool {
+    state
+        .playlist
+        .get(state.selected)
+        .is_some_and(|current| current == expected)
+}
+
+fn install_subtitle_attachment(
+    ui: &PlayerWindow,
+    state: Rc<RefCell<UiState>>,
+    playback: Option<Rc<Engine>>,
+) {
+    let subtitle_state = state;
+    let weak_subtitles = ui.as_weak();
+    ui.on_subtitle_added(move |media_path, path| {
+        let expected_media = PathBuf::from(media_path.to_string());
+        if !subtitle_media_matches(&subtitle_state.borrow(), &expected_media) {
+            if let Some(ui) = weak_subtitles.upgrade() {
+                ui.set_subtitle_error(
+                    "The current video changed while downloading; the subtitle was saved but not added".into(),
+                );
+            }
+            return;
+        }
+        let result = playback
+            .as_ref()
+            .ok_or_else(|| "Playback engine unavailable".to_string())
+            .and_then(|engine| {
+                engine.command(vec!["sub-add".into(), path.to_string(), "select".into()])
+            });
+        if let Err(error) = result {
+            if let Some(ui) = weak_subtitles.upgrade() {
+                ui.set_subtitle_error(
+                    format!("Subtitle downloaded but could not be added: {error}").into(),
+                );
+            }
+        } else if let Some(ui) = weak_subtitles.upgrade() {
+            ui.set_subtitle_error("Subtitle downloaded and added to playback".into());
+        }
+    });
+}
 
 fn attach_subtitle_file(ui: &PlayerWindow, playback: Option<&Rc<Engine>>, path: &std::path::Path) {
     let metadata = match std::fs::metadata(path) {
@@ -1299,57 +1616,86 @@ fn update_thumbnail_preview(
 fn toggle_picture_in_picture(
     ui: &PlayerWindow,
     mode: &Rc<RefCell<picture_in_picture::PictureInPictureMode>>,
-) {
-    use picture_in_picture::{PictureInPictureMode, WindowConfiguration, WindowEffect};
-    let window = ui.window();
+    pip_slot: &Rc<RefCell<Option<PlayerWindow>>>,
+) -> Result<(), String> {
+    use picture_in_picture::{PictureInPictureMode, WindowEffect};
     let current_mode = *mode.borrow();
     match current_mode {
         PictureInPictureMode::Main => {
-            let size = window.size();
-            let position = window.position();
-            let current = WindowConfiguration {
-                width: size.width.max(1),
-                height: size.height.max(1),
-                x: position.x,
-                y: position.y,
-                fullscreen: window.is_fullscreen(),
-                maximized: window.is_maximized(),
-                compact: ui.get_compact_mode(),
+            let Some((next_mode, WindowEffect::ShowSeparateWindow)) = current_mode.enter() else {
+                return Err("Could not open picture-in-picture".into());
             };
-            let (next_mode, effect) = PictureInPictureMode::enter(current);
-            *mode.borrow_mut() = next_mode;
-            ui.set_panel("".into());
-            ui.set_queue_visible(false);
-            ui.set_fullscreen_mode(false);
-            ui.set_compact_mode(false);
-            window.set_fullscreen(false);
-            window.set_maximized(false);
-            ui.set_picture_in_picture(true);
-            if let WindowEffect::Resize { width, height } = effect {
-                window.set_size(slint::LogicalSize::new(width as f32, height as f32));
+            if pip_slot.borrow().is_none() {
+                let pip = PlayerWindow::new().map_err(|error| error.to_string())?;
+                pip.set_picture_in_picture(true);
+                copy_picture_in_picture_state(ui, &pip);
+                pip.window().set_size(slint::LogicalSize::new(520.0, 350.0));
+
+                let weak_pip = pip.as_weak();
+                let weak_main = ui.as_weak();
+                let return_mode = mode.clone();
+                pip.on_action(move |name, value| {
+                    if name == "picture-in-picture" {
+                        if let Some(window) = weak_pip.upgrade() {
+                            window.hide().ok();
+                        }
+                        *return_mode.borrow_mut() = PictureInPictureMode::Main;
+                        if let Some(main) = weak_main.upgrade() {
+                            main.set_pip_active(false);
+                        }
+                    } else if let Some(main) = weak_main.upgrade() {
+                        main.invoke_action(name, value);
+                    }
+                });
+                let close_mode = mode.clone();
+                let close_main = ui.as_weak();
+                pip.window().on_close_requested(move || {
+                    *close_mode.borrow_mut() = PictureInPictureMode::Main;
+                    if let Some(main) = close_main.upgrade() {
+                        main.set_pip_active(false);
+                    }
+                    slint::CloseRequestResponse::HideWindow
+                });
+                *pip_slot.borrow_mut() = Some(pip);
             }
+            let pip_slot = pip_slot.borrow();
+            let pip = pip_slot
+                .as_ref()
+                .ok_or_else(|| "Picture-in-picture window was not created".to_owned())?;
+            copy_picture_in_picture_state(ui, pip);
+            pip.show().map_err(|error| error.to_string())?;
+            ui.window().request_redraw();
+            *mode.borrow_mut() = next_mode;
+            ui.set_pip_active(true);
         }
-        PictureInPictureMode::PictureInPicture(previous) => {
-            let Some((next_mode, WindowEffect::Restore(previous))) =
-                PictureInPictureMode::PictureInPicture(previous).exit()
-            else {
-                return;
+        PictureInPictureMode::PictureInPicture => {
+            let Some((next_mode, WindowEffect::HideSeparateWindow)) = current_mode.exit() else {
+                return Err("Could not return to the main window".into());
             };
             *mode.borrow_mut() = next_mode;
-            ui.set_picture_in_picture(false);
-            window.set_fullscreen(false);
-            window.set_maximized(false);
-            window.set_size(slint::PhysicalSize::new(previous.width, previous.height));
-            window.set_position(slint::PhysicalPosition::new(previous.x, previous.y));
-            ui.set_compact_mode(previous.compact);
-            ui.set_fullscreen_mode(previous.fullscreen);
-            if previous.maximized {
-                window.set_maximized(true);
+            if let Some(pip) = pip_slot.borrow().as_ref() {
+                pip.hide().map_err(|error| error.to_string())?;
             }
-            if previous.fullscreen {
-                window.set_fullscreen(true);
-            }
+            ui.set_pip_active(false);
         }
+    }
+    Ok(())
+}
+
+fn copy_picture_in_picture_state(source: &PlayerWindow, target: &PlayerWindow) {
+    target.set_loaded(source.get_loaded());
+    target.set_has_video(source.get_has_video());
+    target.set_media_title(source.get_media_title());
+    target.set_paused(source.get_paused());
+    target.set_status(source.get_status());
+}
+
+fn publish_frame_to_picture_in_picture(
+    frame: slint::Image,
+    pip_slot: &Rc<RefCell<Option<PlayerWindow>>>,
+) {
+    if let Some(pip) = pip_slot.borrow().as_ref() {
+        pip.set_video_frame(frame);
     }
 }
 
@@ -1385,6 +1731,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
         })
     });
+    #[cfg(windows)]
+    if let Err(error) = runtime_setup::offer_install_if_missing() {
+        diagnostics::record(&format!("Playback runtime installation failed: {error}"));
+        ui.set_status(format!("Playback runtime installation failed: {error}").into());
+        futures_lite::future::block_on(
+            rfd::AsyncMessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Foxide could not install the playback runtime")
+                .set_description(format!(
+                    "The runtime installer did not complete. Retry from Start Menu > Foxide > Install playback runtime or run Install-PlaybackRuntime.ps1 beside Foxide.exe.\n\n{error}"
+                ))
+                .set_buttons(rfd::MessageButtons::Ok)
+                .show(),
+        );
+    }
     let selected_helper = args
         .yt_dlp
         .as_deref()
@@ -1412,6 +1773,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .transpose()?
         .unwrap_or_else(player_services::RadioDirectory::public);
     let _radio = network_ui::install_radio(&ui, Arc::new(network_ui::SystemHttp), radio_api);
+    network_ui::install_upnp(&ui, Arc::new(network_ui::SystemHttp));
+    let _webdav = network_ui::install_webdav(&ui);
     updates_ui::install(&ui);
     let state = Rc::new(RefCell::new(UiState::default()));
     let preview_generation = Rc::new(Cell::new(0));
@@ -1437,12 +1800,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let thumbnails = Arc::new(player_render::ThumbnailController::new());
+    let pip_window = install_controls(&ui, &state, &engine);
     if engine.is_some() {
         diagnostics::record("Playback engine initialized");
     }
     if let Some(engine) = &engine {
         let weak_size = ui.as_weak();
         let weak_frame = ui.as_weak();
+        let frame_pip = pip_window.clone();
+        let pip_enabled = pip_window.clone();
         let weak_error = ui.as_weak();
         let weak_wake = ui.as_weak();
         player_render::attach_with_thumbnails(
@@ -1461,9 +1827,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                     .unwrap_or((1, 1))
             },
-            move |frame| {
+            move || {
+                pip_enabled
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(PlayerWindow::get_picture_in_picture)
+            },
+            move |frame, pip_frame| {
                 if let Some(ui) = weak_frame.upgrade() {
-                    ui.set_video_frame(frame);
+                    ui.set_video_frame(frame.clone());
+                }
+                if let Some(frame) = pip_frame {
+                    publish_frame_to_picture_in_picture(frame, &frame_pip);
                 }
             },
             {
@@ -1516,7 +1891,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    install_controls(&ui, &state, &engine);
     let _controller_timer = controller_navigation::install(&ui, state.clone(), engine.clone());
     shader_ui::install(&ui, &engine);
     profile_ui::install(&ui, &engine);
@@ -1531,6 +1905,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(playback) = engine.clone() {
         let weak = ui.as_weak();
         let controller = state.clone();
+        let snapshot_pip = pip_window.clone();
         let previous = RefCell::new(Snapshot::default());
         let status_source = playback.clone();
         let media_engine = Some(playback.clone());
@@ -1538,6 +1913,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let session_for_refresh = media_session.clone();
         let media_attach_retry = Rc::new(RefCell::new(system_media::AttachRetry::default()));
         let retry_for_refresh = media_attach_retry.clone();
+        let media_attach_error = Rc::new(RefCell::new(None::<String>));
+        let error_for_refresh = media_attach_error.clone();
         let generation_for_refresh = preview_generation.clone();
         ui.on_native_snapshot_ready(move || {
             if let Some(ui) = weak.upgrade() {
@@ -1553,35 +1930,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &snapshot,
                         &mut previous.borrow_mut(),
                     );
+                    if let Some(pip) = snapshot_pip.borrow().as_ref() {
+                        copy_picture_in_picture_state(&ui, pip);
+                        if !ui.get_loaded() || !ui.get_has_video() {
+                            pip.set_video_frame(slint::Image::default());
+                        }
+                    }
                     if retry_for_refresh
                         .borrow_mut()
                         .due(std::time::Instant::now())
                     {
                         match system_media::attach(&ui, &controller, &media_engine) {
-                            Ok(system_media::AttachOutcome::Attached(session)) => {
-                                *session_for_refresh.borrow_mut() = Some(session);
-                                retry_for_refresh.borrow_mut().finish();
+                            Ok(outcome) => {
+                                retry_for_refresh.borrow_mut().observe(&outcome);
+                                match outcome {
+                                    system_media::AttachOutcome::Attached(session) => {
+                                        *session_for_refresh.borrow_mut() = Some(session);
+                                        error_for_refresh.borrow_mut().take();
+                                    }
+                                    system_media::AttachOutcome::RetryableNotReady => {}
+                                    system_media::AttachOutcome::RetryableFailure(error)
+                                    | system_media::AttachOutcome::PermanentFailure(error) => {
+                                        let mut last_error = error_for_refresh.borrow_mut();
+                                        if last_error.as_deref() != Some(error.as_str()) {
+                                            ui.set_status(
+                                                format!(
+                                                    "System media controls unavailable: {error}"
+                                                )
+                                                .into(),
+                                            );
+                                            *last_error = Some(error);
+                                        }
+                                    }
+                                }
                             }
-                            Ok(system_media::AttachOutcome::RetryableNotReady) => {}
                             Err(error) => {
                                 retry_for_refresh.borrow_mut().finish();
-                                ui.set_status(
-                                    format!("System media controls unavailable: {error}").into(),
-                                );
+                                let mut last_error = error_for_refresh.borrow_mut();
+                                if last_error.as_deref() != Some(error.as_str()) {
+                                    ui.set_status(
+                                        format!("System media controls unavailable: {error}")
+                                            .into(),
+                                    );
+                                    *last_error = Some(error);
+                                }
                             }
                         }
                     }
-                    if let Some(session) = session_for_refresh.borrow_mut().as_mut() {
-                        match session.publish(&snapshot, &controller.borrow()) {
-                            Ok(()) => session.last_error = None,
-                            Err(error) if session.last_error.as_deref() != Some(error.as_str()) => {
-                                session.last_error = Some(error.clone());
-                                ui.set_status(
-                                    format!("System media controls unavailable: {error}").into(),
-                                );
+                    let publish_result = session_for_refresh
+                        .borrow_mut()
+                        .as_mut()
+                        .map(|session| session.publish(&snapshot, &controller.borrow()));
+                    match publish_result {
+                        Some(Ok(())) => {}
+                        Some(Err(error)) => {
+                            let (_, message) = system_media::recover_session_after_publish_error(
+                                &mut session_for_refresh.borrow_mut(),
+                                &mut retry_for_refresh.borrow_mut(),
+                                error,
+                                std::time::Instant::now(),
+                            );
+                            let mut last_error = error_for_refresh.borrow_mut();
+                            if last_error.as_deref() != Some(message.as_str()) {
+                                ui.set_status(message.clone().into());
+                                *last_error = Some(message);
                             }
-                            Err(_) => {}
                         }
+                        None => {}
                     }
                 } else {
                     // A transient try-lock miss must not lose an idle update.
@@ -1596,6 +2011,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_native_snapshot_ready());
         }));
     }
+    let _subtitles =
+        network_ui::install_subtitles(&ui, Arc::new(network_ui::SystemHttp), state.clone());
+    install_subtitle_attachment(&ui, state.clone(), engine.clone());
     let exit_timer = slint::Timer::default();
     if let Some(seconds) = args.quit_after {
         exit_timer.start(

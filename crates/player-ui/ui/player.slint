@@ -1,6 +1,9 @@
 import { Slider, ScrollView, LineEdit, Palette, ComboBox } from "std-widgets.slint";
 export struct RadioRow { id: string, name: string, url: string, detail: string }
+export struct UpnpRow { id: string, title: string, artist: string, folder: bool, url: string }
+export struct WebDavRow { name: string, href: string, collection: bool, detail: string }
 export struct CastReceiverRow { name: string, endpoint: string, fingerprint: string }
+export struct SubtitleRow { file-id: string, file-name: string, title: string, release: string, language: string, downloads: string }
 export struct BindingRow { key: string, action: string }
 export global Appearance {
     in-out property <bool> light: false;
@@ -113,11 +116,37 @@ export component PlayerWindow inherits Window {
     in-out property <string> radio-query;
     in-out property <string> radio-error;
     in-out property <[RadioRow]> radio-stations;
+    in-out property <string> subtitle-query;
+    in-out property <string> subtitle-language: "en";
+    in-out property <string> subtitle-api-key;
+    in-out property <bool> subtitle-busy: false;
+    in-out property <string> subtitle-error;
+    in-out property <[SubtitleRow]> subtitle-results;
+    callback subtitle-search(string, string, string);
+    callback subtitle-download(string);
+    callback cancel-subtitle-jobs();
+    callback subtitle-added(string, string);
     in-out property <string> active-radio-name;
     in-out property <string> active-radio-url;
     callback radio-search(string);
     callback radio-play(string, string);
     callback cancel-services();
+    in-out property <bool> upnp-busy: false;
+    in-out property <string> upnp-device-url;
+    in-out property <string> upnp-status: "Enter a local device description URL to browse its media library.";
+    in-out property <[UpnpRow]> upnp-items;
+    callback upnp-open(string);
+    callback upnp-browse(string);
+    callback upnp-discover();
+    in-out property <string> webdav-url;
+    in-out property <string> webdav-user;
+    in-out property <string> webdav-password;
+    in-out property <bool> webdav-busy: false;
+    in-out property <string> webdav-status;
+    in-out property <[WebDavRow]> webdav-entries;
+    callback webdav-browse(string);
+    callback webdav-cancel();
+    callback webdav-open(string);
     in-out property <string> cast-endpoint;
     in-out property <string> cast-fingerprint;
     in-out property <string> cast-status: "Enter a local receiver, inspect its certificate, then review the fingerprint before casting.";
@@ -136,13 +165,32 @@ export component PlayerWindow inherits Window {
     callback cast-select(string, string, string);
     callback cast-remember(string, string, string);
     callback cast-forget(string);
-    changed panel => { if (root.panel != "radio") { root.cancel-services(); } }
+    function close-panel() {
+        if (root.panel == "subtitles") {
+            root.subtitle-api-key = "";
+            root.cancel-subtitle-jobs();
+        }
+        if (root.panel == "webdav") {
+            root.webdav-cancel();
+            root.webdav-password = "";
+        }
+        root.panel = "";
+    }
+    changed panel => {
+        if (root.panel != "radio") { root.cancel-services(); }
+        if (root.panel != "subtitles" && (root.subtitle-api-key != "" || root.subtitle-busy || root.subtitle-results.length > 0)) {
+            root.cancel-subtitle-jobs();
+            root.subtitle-api-key = "";
+        }
+        if (root.panel != "webdav") { root.webdav-cancel(); root.webdav-password = ""; }
+    }
     in-out property <bool> light-theme: false;
     in-out property <color> accent-color: #ef955f;
     in-out property <color> accent-text: #171a20;
     in-out property <bool> compact-mode: false;
     in-out property <bool> picture-in-picture: false;
     in-out property <bool> panorama-active: false;
+    in-out property <bool> pip-active: false;
     in-out property <string> accent-hex: "#ef955f";
     in-out property <string> binding-key;
     in-out property <string> binding-action: "pause";
@@ -178,6 +226,7 @@ export component PlayerWindow inherits Window {
     in-out property <bool> thumbnail-available: false;
     in-out property <string> thumbnail-label;
     in-out property <bool> loaded: false;
+    in-out property <bool> disc-playback: false;
     in-out property <bool> has-video: false;
     in-out property <bool> has-artwork: false;
     in-out property <string> shader-notice: "Choose only trusted shaders; they run on the GPU. Selection replaces the session stack.";
@@ -219,16 +268,34 @@ export component PlayerWindow inherits Window {
     callback action(string, float);
     callback open-url(string);
     callback files-picked([string], bool);
+    callback disc-picked(bool, string);
     full-screen: fullscreen-mode;
     forward-focus: keys;
     MenuBar {
         visible: !root.picture-in-picture;
         Menu { title: "Media";
             MenuItem { title: "Open files…"; activated => { root.action("open", 0); } }
+            MenuItem { title: "Open DVD folder…"; activated => { root.action("open-dvd-folder", 0); } }
+            MenuItem { title: "Open Blu-ray folder…"; activated => { root.action("open-bluray-folder", 0); } }
+            MenuItem { title: "Open DVD ISO…"; activated => { root.action("open-dvd-image", 0); } }
+            MenuItem { title: "Open Blu-ray ISO…"; activated => { root.action("open-bluray-image", 0); } }
             MenuItem { title: "Internet radio…"; activated => { root.panel = "radio"; } }
+            MenuItem { title: "Network media library…"; activated => { root.panel = "upnp"; } }
+            MenuItem { title: "Browse WebDAV…"; activated => { root.panel = "webdav"; } }
             MenuItem { title: "Open URL…"; activated => { root.panel = "url"; } }
             MenuSeparator {}
             MenuItem { title: "Quit"; activated => { root.action("quit", 0); } }
+        }
+        Menu { title: "Disc";
+            MenuItem { title: "Open disc menu"; enabled: root.loaded && root.disc-playback; activated => { root.action("disc-menu", 0); } }
+            MenuItem { title: "Blu-ray popup menu"; enabled: root.loaded && root.disc-playback; activated => { root.action("disc-popup", 0); } }
+            MenuSeparator {}
+            MenuItem { title: "Up"; enabled: root.loaded && root.disc-playback; activated => { root.action("disc-up", 0); } }
+            MenuItem { title: "Down"; enabled: root.loaded && root.disc-playback; activated => { root.action("disc-down", 0); } }
+            MenuItem { title: "Left"; enabled: root.loaded && root.disc-playback; activated => { root.action("disc-left", 0); } }
+            MenuItem { title: "Right"; enabled: root.loaded && root.disc-playback; activated => { root.action("disc-right", 0); } }
+            MenuItem { title: "Select"; enabled: root.loaded && root.disc-playback; activated => { root.action("disc-select", 0); } }
+            MenuItem { title: "Back"; enabled: root.loaded && root.disc-playback; activated => { root.action("disc-back", 0); } }
         }
         Menu { title: "Playback";
             MenuItem { title: root.paused ? "Play" : "Pause"; enabled: root.loaded; activated => { root.action("pause", 0); } }
@@ -270,6 +337,9 @@ export component PlayerWindow inherits Window {
             MenuItem { title: "Mute"; checked: root.muted; activated => { root.action("mute", 0); } }
             MenuSeparator {}
             for track in root.audio-tracks: MenuItem { title: track.label; checked: track.selected; enabled: root.loaded; activated => { root.action("audio-track", track.id); } }
+            MenuSeparator {}
+            MenuItem { title: "Export audio as WAV…"; enabled: root.loaded; activated => { root.action("export-audio-wav", 0); } }
+            MenuItem { title: "Export audio as FLAC…"; enabled: root.loaded; activated => { root.action("export-audio-flac", 0); } }
         }
         Menu { title: "Video";
             Menu { title: "Color management";
@@ -318,6 +388,8 @@ export component PlayerWindow inherits Window {
             }
             MenuItem { title: "Fullscreen"; checked: root.fullscreen-mode; activated => { root.action("fullscreen", 0); } } }
         Menu { title: "Subtitles";
+            MenuItem { title: "Search online…"; enabled: root.loaded; activated => { root.panel = "subtitles"; } }
+            MenuSeparator {}
             Menu { title: "Secondary subtitles";
                 MenuItem { title: "Off"; enabled: root.loaded; activated => { root.action("secondary-subtitle", 0); } }
                 for track in root.subtitle-tracks: MenuItem { title: track.label; enabled: root.loaded; activated => { root.action("secondary-subtitle", track.id); } }
@@ -329,7 +401,7 @@ export component PlayerWindow inherits Window {
         }
         Menu { title: "View";
             MenuItem { title: "Compact music view"; checked: root.compact-mode; activated => { root.toggle-compact(); } }
-            MenuItem { title: "Picture in picture"; checked: root.picture-in-picture; enabled: root.loaded && root.has-video; activated => { root.action("picture-in-picture", 0); } }
+            MenuItem { title: root.pip-active ? "Close picture in picture" : "Picture in picture"; checked: root.pip-active; enabled: root.loaded && root.has-video; activated => { root.action("picture-in-picture", 0); } }
             MenuItem { title: "Preferences…"; activated => { root.panel = "preferences"; } }
             MenuItem { title: "Playlist"; checked: root.queue-visible; activated => { root.action("playlist", 0); } }
             MenuItem { title: "Playback information"; activated => { root.open-playback-diagnostics(); } }
@@ -343,7 +415,7 @@ export component PlayerWindow inherits Window {
         }
     }
     keys := FocusScope { width: parent.width; height: parent.height; key-pressed(event) => {
-        if (event.text == Key.Escape && root.panel != "") { root.panel = ""; return accept; }
+        if (event.text == Key.Escape && root.panel != "") { root.close-panel(); return accept; }
         if (event.text == Key.Escape && root.picture-in-picture) { root.action("picture-in-picture", 0); return accept; }
         if (root.panel != "") { return reject; }
         if (event.text == Key.Escape && root.fullscreen-mode) { root.action("fullscreen", 0); return accept; }
@@ -511,17 +583,37 @@ export component PlayerWindow inherits Window {
         }
     }
     if (root.panel != ""): Rectangle { background: #050a13bb;
-        TouchArea { clicked => { root.panel = ""; } }
-        Rectangle { width: min(parent.width - 60px, 550px); height: root.panel == "preferences" || root.panel == "radio" ? min(parent.height - 30px, 620px) : root.panel == "url" ? 300px : root.panel == "cast" ? min(parent.height - 30px, 680px) : 330px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        TouchArea { clicked => { root.close-panel(); } }
+        Rectangle { width: min(parent.width - 60px, 550px); height: root.panel == "preferences" || root.panel == "radio" || root.panel == "upnp" || root.panel == "subtitles" || root.panel == "webdav" ? min(parent.height - 30px, 620px) : root.panel == "url" ? 300px : root.panel == "cast" ? min(parent.height - 30px, 680px) : 330px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             background: Appearance.dialog; border-radius: 14px; border-width: 1px; border-color: Appearance.border;
             VerticalLayout { padding: 24px; spacing: 18px;
                 HorizontalLayout {
-                    Text { text: root.panel == "radio" ? "Internet radio" : root.panel == "preferences" ? "Preferences" : root.panel == "url" ? "Open a network stream" : root.panel == "information" ? "Playback information" : root.panel == "shortcuts" ? "Keyboard shortcuts" : root.panel == "cast" ? "Cast to a receiver" : "Foxide"; color: Appearance.text; font-size: 20px; font-weight: 600; vertical-alignment: center; }
-                    ToolButton { label: "×"; description: "Close dialog"; clicked => { root.panel = ""; } }
+                    Text { text: root.panel == "radio" ? "Internet radio" : root.panel == "upnp" ? "Network media library" : root.panel == "subtitles" ? "Search online subtitles" : root.panel == "webdav" ? "Browse WebDAV" : root.panel == "preferences" ? "Preferences" : root.panel == "url" ? "Open a network stream" : root.panel == "information" ? "Playback information" : root.panel == "shortcuts" ? "Keyboard shortcuts" : root.panel == "cast" ? "Cast to a receiver" : "Foxide"; color: Appearance.text; font-size: 20px; font-weight: 600; vertical-alignment: center; }
+                    ToolButton { label: "×"; description: "Close dialog"; clicked => { root.close-panel(); } }
                 }
                 if (root.panel == "url"): VerticalLayout { spacing: 14px;
-                    LineEdit { text <=> root.url; placeholder-text: "https://… or rtsp://…"; accepted => { root.open-url(root.url); root.panel = ""; } }
-                    ToolButton { label: "Open stream"; width: 130px; primary: true; clicked => { root.open-url(root.url); root.panel = ""; } }
+                    LineEdit { text <=> root.url; placeholder-text: "https://… or rtsp://…"; accepted => { root.open-url(root.url); root.close-panel(); } }
+                    ToolButton { label: "Open stream"; width: 130px; primary: true; clicked => { root.open-url(root.url); root.close-panel(); } }
+                }
+                if (root.panel == "upnp"): VerticalLayout { spacing: 12px; vertical-stretch: 1;
+                    ToolButton { label: "Back to server root"; width: 150px; available: !root.upnp-busy && root.upnp-device-url != ""; clicked => { root.upnp-open(root.upnp-device-url); } }
+                    HorizontalLayout { spacing: 8px;
+                        LineEdit { text <=> root.upnp-device-url; placeholder-text: "http://192.168.x.x:port/device.xml"; accepted => { if (!root.upnp-busy) { root.upnp-open(root.upnp-device-url); } } }
+                        ToolButton { label: root.upnp-busy ? "Browsing…" : "Open"; width: 82px; available: !root.upnp-busy; primary: true; clicked => { root.upnp-open(root.upnp-device-url); } }
+                    }
+                    ToolButton { label: root.upnp-busy ? "Searching…" : "Find local servers"; width: 160px; available: !root.upnp-busy; clicked => { root.upnp-discover(); } }
+                    Text { text: root.upnp-status; color: Appearance.secondary; wrap: word-wrap; }
+                    ScrollView { vertical-stretch: 1;
+                        VerticalLayout { spacing: 7px;
+                            for entry in root.upnp-items: Rectangle { height: 55px; background: Appearance.sidebar; border-radius: 8px;
+                                HorizontalLayout { padding: 9px; spacing: 8px;
+                                    VerticalLayout { Text { text: entry.title; color: Appearance.text; overflow: elide; } Text { text: entry.artist; color: Appearance.muted; font-size: 11px; overflow: elide; } }
+                                    ToolButton { label: entry.folder ? "Browse" : "Play"; width: 70px; primary: !entry.folder; available: !root.upnp-busy && (entry.folder || entry.url != ""); clicked => { if (entry.folder) { root.upnp-browse(entry.id); } else { root.open-url(entry.url); root.panel = ""; } } }
+                                }
+                            }
+                        }
+                    }
+                    Text { text: "Read-only UPnP ContentDirectory · local network only"; color: Appearance.muted; font-size: 11px; }
                 }
                 if (root.panel == "updates"): VerticalLayout { spacing: 14px;
                     Text { text: root.staged-update-version == "" ? root.update-status : "Version " + root.staged-update-version + " is downloaded and checksum-checked. Restart Foxide to install it."; color: Appearance.secondary; wrap: word-wrap; }
@@ -579,6 +671,56 @@ export component PlayerWindow inherits Window {
                     }
                     Text { text: "Directory: Radio Browser · Streams supplied by their broadcasters"; color: Appearance.muted; font-size: 11px; wrap: word-wrap; }
                 }
+                if (root.panel == "subtitles"): VerticalLayout { spacing: 10px; vertical-stretch: 1;
+                    Text { text: "Search subtitles for the current file. A free OpenSubtitles application API key is required; it is used for this session only."; color: Appearance.secondary; wrap: word-wrap; font-size: 12px; }
+                    LineEdit { text <=> root.subtitle-api-key; input-type: password; placeholder-text: "OpenSubtitles application API key"; key-pressed(event) => { if (event.text == Key.Escape) { root.close-panel(); return accept; } return reject; } }
+                    HorizontalLayout { spacing: 8px;
+                        LineEdit { text <=> root.subtitle-query; placeholder-text: "Title or release name"; accepted => { if (!root.subtitle-busy) { root.subtitle-search(root.subtitle-query, root.subtitle-language, root.subtitle-api-key); } } key-pressed(event) => { if (event.text == Key.Escape) { root.close-panel(); return accept; } return reject; } }
+                        ComboBox { model: ["en", "es", "fr", "de", "it", "ja", "ko", "pt", "ru", "zh"]; current-value <=> root.subtitle-language; }
+                    }
+                    HorizontalLayout { spacing: 8px;
+                        ToolButton { label: "Search"; width: 80px; primary: true; available: !root.subtitle-busy; clicked => { root.subtitle-search(root.subtitle-query, root.subtitle-language, root.subtitle-api-key); } }
+                        ToolButton { label: "Cancel"; width: 75px; available: root.subtitle-busy; clicked => { root.cancel-subtitle-jobs(); } }
+                        Text { text: root.subtitle-busy ? "Searching…" : root.subtitle-error; color: Appearance.secondary; horizontal-stretch: 1; wrap: word-wrap; }
+                    }
+                    ScrollView { vertical-stretch: 1;
+                        VerticalLayout { spacing: 8px;
+                            for subtitle in root.subtitle-results: Rectangle { height: 72px; background: Appearance.sidebar; border-radius: 8px;
+                                HorizontalLayout { padding: 9px; spacing: 8px;
+                                    VerticalLayout { horizontal-stretch: 1;
+                                        Text { text: subtitle.title + " · " + subtitle.language; color: Appearance.text; overflow: elide; }
+                                        Text { text: subtitle.release + " · " + subtitle.downloads + " downloads · " + subtitle.file-name; color: Appearance.muted; font-size: 11px; overflow: elide; }
+                                    }
+                                    ToolButton { label: "Download"; width: 100px; primary: true; available: !root.subtitle-busy; clicked => { root.subtitle-download(subtitle.file-id); } }
+                                }
+                            }
+                        }
+                    }
+                    Text { text: "Downloads are validated and saved beside the video. Subtitle provider account terms and rate limits apply."; color: Appearance.muted; font-size: 11px; wrap: word-wrap; }
+                }
+                if (root.panel == "webdav"): VerticalLayout { spacing: 10px; vertical-stretch: 1;
+                    HorizontalLayout { spacing: 8px;
+                        LineEdit { text <=> root.webdav-url; placeholder-text: "https://server.example/dav/"; accepted => { if (!root.webdav-busy) { root.webdav-browse(root.webdav-url); } } }
+                        ToolButton { label: "Browse"; width: 80px; available: !root.webdav-busy; clicked => { root.webdav-browse(root.webdav-url); } }
+                    }
+                    HorizontalLayout { spacing: 8px;
+                        LineEdit { text <=> root.webdav-user; placeholder-text: "Username (optional)"; }
+                        LineEdit { text <=> root.webdav-password; input-type: InputType.password; placeholder-text: "Password (optional)"; }
+                    }
+                    Text { text: root.webdav-busy ? "Loading this collection…" : root.webdav-status; color: Appearance.secondary; wrap: word-wrap; }
+                    ScrollView { vertical-stretch: 1;
+                        VerticalLayout { spacing: 6px;
+                            for entry in root.webdav-entries: Rectangle { height: 48px; background: Appearance.sidebar; border-radius: 8px;
+                                HorizontalLayout { padding: 6px; spacing: 8px;
+                                    Text { text: entry.collection ? "📁" : "♪"; width: 24px; color: Appearance.secondary; vertical-alignment: center; }
+                                    VerticalLayout { vertical-stretch: 1; Text { text: entry.name; color: Appearance.text; overflow: elide; } Text { text: entry.detail; color: Appearance.muted; font-size: 11px; overflow: elide; } }
+                                    ToolButton { label: entry.collection ? "Open" : "Play"; width: 65px; primary: !entry.collection; available: !root.webdav-busy; clicked => { if (entry.collection) { root.webdav-browse(entry.href); } else { root.webdav-open(entry.href); } } }
+                                }
+                            }
+                        }
+                    }
+                    Text { text: "Credentials require HTTPS (localhost is allowed); they are not saved. Listings show one folder level."; color: Appearance.muted; font-size: 11px; wrap: word-wrap; }
+                }
                 if (root.panel == "preferences"): ScrollView { vertical-stretch: 1;
                     VerticalLayout { spacing: 12px; padding-right: 12px;
                         Text { text: "APPEARANCE"; color: Appearance.muted; font-size: 11px; }
@@ -612,7 +754,7 @@ export component PlayerWindow inherits Window {
                     }
                 }
                 if (root.panel == "shortcuts"): ScrollView { vertical-stretch: 1; Text { text: root.shortcut-help + "\nEscape  —  Close dialog / leave fullscreen"; color: Appearance.secondary; wrap: word-wrap; } }
-                if (root.panel != "url" && root.panel != "preferences" && root.panel != "shortcuts" && root.panel != "radio" && root.panel != "cast" && root.panel != "updates"): Text { text: root.panel == "information" ? root.diagnostics + "\n\nGPU shaders\n" + root.shader-notice + "\n\nDisplay color profile\n" + root.color-profile-notice : root.panel == "shortcuts" ? root.shortcut-help : "A little less between you and your media.\n\nFoxide desktop preview\nBuilt with Rust, Slint, and libmpv.\n\nPlayback and GPU diagnostics are available\nunder View → Playback information."; color: Appearance.secondary; wrap: word-wrap; font-size: 14px; }
+                if (root.panel != "url" && root.panel != "preferences" && root.panel != "shortcuts" && root.panel != "radio" && root.panel != "subtitles" && root.panel != "cast" && root.panel != "updates"): Text { text: root.panel == "information" ? root.diagnostics + "\n\nGPU shaders\n" + root.shader-notice + "\n\nDisplay color profile\n" + root.color-profile-notice : root.panel == "shortcuts" ? root.shortcut-help : "A little less between you and your media.\n\nFoxide desktop preview\nBuilt with Rust, Slint, and libmpv.\n\nPlayback and GPU diagnostics are available\nunder View → Playback information."; color: Appearance.secondary; wrap: word-wrap; font-size: 14px; }
                 if (root.panel != "preferences" && root.panel != "shortcuts" && root.panel != "radio"): Rectangle { vertical-stretch: 1; background: transparent; }
             }
         }
