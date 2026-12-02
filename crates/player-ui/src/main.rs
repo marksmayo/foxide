@@ -115,6 +115,138 @@ fn clock(seconds: f64) -> String {
     }
 }
 
+fn intro_skip_target(snapshot: &Snapshot) -> Option<f64> {
+    if !snapshot.loaded
+        || !snapshot.position.is_finite()
+        || !snapshot.duration.is_finite()
+        || snapshot.position < 0.0
+        || snapshot.duration <= 0.0
+    {
+        return None;
+    }
+    let current = snapshot.chapters.get(snapshot.chapter_index)?;
+    let next = snapshot.chapters.get(snapshot.chapter_index + 1)?;
+    if !is_intro_marker(&current.title)
+        || !current.start.is_finite()
+        || !next.start.is_finite()
+        || snapshot.position < current.start
+        || next.start <= snapshot.position
+        || next.start <= current.start
+        || next.start > snapshot.duration
+    {
+        return None;
+    }
+    Some(next.start)
+}
+
+fn introdb_identity(snapshot: &Snapshot) -> Option<player_services::EpisodeIdentity> {
+    let season = snapshot.season.trim().parse::<u32>().ok()?;
+    let episode = snapshot.episode.trim().parse::<u32>().ok()?;
+    player_services::EpisodeIdentity::new(snapshot.imdb_id.trim(), season, episode).ok()
+}
+
+fn online_intro_skip_target(
+    snapshot: &Snapshot,
+    imdb_id: &str,
+    season: u32,
+    episode: u32,
+    start: f64,
+    end: f64,
+) -> Option<f64> {
+    let identity = introdb_identity(snapshot)?;
+    if identity.imdb_id() != imdb_id
+        || identity.season() != season
+        || identity.episode() != episode
+        || !intro_segment_is_active(
+            snapshot.loaded,
+            snapshot.position,
+            snapshot.duration,
+            start,
+            end,
+        )
+    {
+        return None;
+    }
+    Some(end)
+}
+
+fn intro_segment_is_active(
+    loaded: bool,
+    position: f64,
+    duration: f64,
+    start: f64,
+    end: f64,
+) -> bool {
+    loaded
+        && position.is_finite()
+        && duration.is_finite()
+        && start.is_finite()
+        && end.is_finite()
+        && start >= 0.0
+        && end > start
+        && end <= duration
+        && position >= start
+        && position < end
+}
+
+fn intro_skip_action(
+    snapshot: Option<&Snapshot>,
+    imdb_id: &str,
+    season: u32,
+    episode: u32,
+    start: f64,
+    end: f64,
+) -> Option<Action> {
+    let snapshot = snapshot?;
+    let target = intro_skip_target(snapshot)
+        .or_else(|| online_intro_skip_target(snapshot, imdb_id, season, episode, start, end))?;
+    Some(Action::SeekAbsolute(target))
+}
+
+fn begin_intro_lookup(slot: &RefCell<Option<Arc<AtomicBool>>>) -> Arc<AtomicBool> {
+    cancel_intro_lookup(slot);
+    let cancellation = Arc::new(AtomicBool::new(false));
+    *slot.borrow_mut() = Some(cancellation.clone());
+    cancellation
+}
+
+fn cancel_intro_lookup(slot: &RefCell<Option<Arc<AtomicBool>>>) {
+    if let Some(cancellation) = slot.borrow_mut().take() {
+        cancellation.store(true, Ordering::Release);
+    }
+}
+
+fn cancel_intro_lookup_if_context_invalidated(
+    snapshot: &Snapshot,
+    previous: &Snapshot,
+    slot: &RefCell<Option<Arc<AtomicBool>>>,
+) -> bool {
+    let changed = (previous.loaded && !snapshot.loaded)
+        || snapshot.path != previous.path
+        || snapshot.imdb_id != previous.imdb_id
+        || snapshot.season != previous.season
+        || snapshot.episode != previous.episode;
+    if changed {
+        cancel_intro_lookup(slot);
+    }
+    changed
+}
+
+fn is_intro_marker(title: &str) -> bool {
+    let mut previous = "";
+    for word in title.split(|character: char| !character.is_alphanumeric()) {
+        if word.eq_ignore_ascii_case("intro")
+            || word.eq_ignore_ascii_case("recap")
+            || (previous.eq_ignore_ascii_case("opening") && word.eq_ignore_ascii_case("credits"))
+            || (previous.eq_ignore_ascii_case("previously") && word.eq_ignore_ascii_case("on"))
+        {
+            return true;
+        }
+        previous = word;
+    }
+    false
+}
+
 fn update_queue(ui: &PlayerWindow, state: &UiState) {
     let rows = state
         .filtered_indices(ui.get_queue_filter().as_str())
@@ -374,6 +506,7 @@ fn open_disc_image_dialog(weak: slint::Weak<PlayerWindow>, kind: DiscKind) {
     });
 }
 
+#[cfg(test)]
 fn refresh(
     ui: &PlayerWindow,
     state: &Rc<RefCell<UiState>>,
@@ -381,9 +514,55 @@ fn refresh(
     snapshot: &Snapshot,
     previous: &mut Snapshot,
 ) {
+    refresh_inner(ui, state, preview_generation, snapshot, None, previous);
+}
+
+fn refresh_inner(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    preview_generation: &Cell<u64>,
+    snapshot: &Snapshot,
+    intro_lookup_cancel: Option<&RefCell<Option<Arc<AtomicBool>>>>,
+    previous: &mut Snapshot,
+) {
     if snapshot == previous {
         return;
     }
+    let media_changed = intro_lookup_cancel
+        .map(|slot| cancel_intro_lookup_if_context_invalidated(snapshot, previous, slot))
+        .unwrap_or_else(|| {
+            snapshot.path != previous.path
+                || snapshot.imdb_id != previous.imdb_id
+                || snapshot.season != previous.season
+                || snapshot.episode != previous.episode
+        });
+    if media_changed {
+        ui.set_media_generation(ui.get_media_generation().wrapping_add(1));
+        ui.set_introdb_imdb_id("".into());
+        ui.set_introdb_season(0);
+        ui.set_introdb_episode(0);
+        ui.set_introdb_busy(false);
+        ui.set_online_intro_start(-1.0);
+        ui.set_online_intro_end(-1.0);
+        ui.set_introdb_status("".into());
+    }
+    let identity = introdb_identity(snapshot);
+    ui.set_introdb_available(snapshot.loaded && identity.is_some());
+    ui.set_current_imdb_id(identity.as_ref().map_or("", |value| value.imdb_id()).into());
+    ui.set_current_season(identity.as_ref().map_or(0, |value| value.season() as i32));
+    ui.set_current_episode(identity.as_ref().map_or(0, |value| value.episode() as i32));
+    ui.set_skip_intro_available(
+        intro_skip_target(snapshot).is_some()
+            || online_intro_skip_target(
+                snapshot,
+                ui.get_introdb_imdb_id().as_str(),
+                ui.get_introdb_season().max(0) as u32,
+                ui.get_introdb_episode().max(0) as u32,
+                f64::from(ui.get_online_intro_start()),
+                f64::from(ui.get_online_intro_end()),
+            )
+            .is_some(),
+    );
     let expected = state
         .borrow()
         .playlist
@@ -1236,6 +1415,16 @@ fn install_cast_with_discovery(
     });
 }
 
+type IntroLookupService = Arc<
+    dyn Fn(
+            player_services::EpisodeIdentity,
+            Arc<AtomicBool>,
+        ) -> Result<Option<player_services::IntroSegment>, String>
+        + Send
+        + Sync,
+>;
+type IntroSnapshotService = Rc<dyn Fn() -> Option<Snapshot>>;
+type IntroActionDispatchService = Rc<dyn Fn(Action)>;
 fn audio_export_format_for_action(action: &str) -> Option<AudioExportFormat> {
     match action {
         "export-audio-wav" => Some(AudioExportFormat::WavPcm16),
@@ -1340,13 +1529,87 @@ fn install_controls(
     state: &Rc<RefCell<UiState>>,
     engine: &Option<Rc<Engine>>,
 ) -> Rc<RefCell<Option<PlayerWindow>>> {
-    install_controls_with_audio_export_services(ui, state, engine, system_audio_export_services())
+    install_controls_with_intro_lookup_cancel(ui, state, engine, Rc::new(RefCell::new(None)))
 }
 
-fn install_controls_with_audio_export_services(
+fn install_controls_with_intro_lookup_cancel(
     ui: &PlayerWindow,
     state: &Rc<RefCell<UiState>>,
     engine: &Option<Rc<Engine>>,
+    intro_lookup_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>>,
+) -> Rc<RefCell<Option<PlayerWindow>>> {
+    install_controls_with_intro_lookup(
+        ui,
+        state,
+        engine,
+        intro_lookup_cancel,
+        Arc::new(|identity, cancellation| {
+            player_services::CurlClient::system().and_then(|client| {
+                player_services::IntroDb::public().lookup_intro(&client, &identity, &cancellation)
+            })
+        }),
+    )
+}
+
+fn install_controls_with_intro_lookup(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+    intro_lookup_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>>,
+    intro_lookup: IntroLookupService,
+) -> Rc<RefCell<Option<PlayerWindow>>> {
+    let snapshot_engine = engine.clone();
+    let dispatch_window = ui.as_weak();
+    let dispatch_state = state.clone();
+    let dispatch_engine = engine.clone();
+    install_controls_with_intro_snapshot_and_dispatch(
+        ui,
+        state,
+        engine,
+        intro_lookup_cancel,
+        intro_lookup,
+        Rc::new(move || {
+            snapshot_engine
+                .as_ref()
+                .and_then(|engine| engine.snapshot())
+        }),
+        Rc::new(move |action| {
+            if let Some(ui) = dispatch_window.upgrade() {
+                dispatch(&ui, &dispatch_state, &dispatch_engine, action);
+            }
+        }),
+    )
+}
+
+fn install_controls_with_intro_snapshot_and_dispatch(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+    intro_lookup_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>>,
+    intro_lookup: IntroLookupService,
+    intro_snapshot: IntroSnapshotService,
+    intro_action_dispatch: IntroActionDispatchService,
+) -> Rc<RefCell<Option<PlayerWindow>>> {
+    install_controls_with_services(
+        ui,
+        state,
+        engine,
+        intro_lookup_cancel,
+        intro_lookup,
+        intro_snapshot,
+        intro_action_dispatch,
+        system_audio_export_services(),
+    )
+}
+
+fn install_controls_with_services(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+    intro_lookup_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>>,
+    intro_lookup: IntroLookupService,
+    intro_snapshot: IntroSnapshotService,
+    intro_action_dispatch: IntroActionDispatchService,
     audio_export_services: AudioExportServices,
 ) -> Rc<RefCell<Option<PlayerWindow>>> {
     let pip_mode = Rc::new(RefCell::new(picture_in_picture::PictureInPictureMode::Main));
@@ -1360,7 +1623,19 @@ fn install_controls_with_audio_export_services(
             update_queue(&ui, &filter_state.borrow());
         }
     });
-    let (weak, controller, playback, pip_mode, pip_slot, export_active, audio_export_services) = (
+    let (
+        weak,
+        controller,
+        playback,
+        pip_mode,
+        pip_slot,
+        export_active,
+        audio_export_services,
+        intro_lookup_cancel,
+        intro_lookup,
+        intro_snapshot,
+        intro_action_dispatch,
+    ) = (
         ui.as_weak(),
         state.clone(),
         engine.clone(),
@@ -1368,6 +1643,10 @@ fn install_controls_with_audio_export_services(
         pip_window.clone(),
         export_active,
         audio_export_services,
+        intro_lookup_cancel,
+        intro_lookup,
+        intro_snapshot,
+        intro_action_dispatch,
     );
     ui.on_action(move |name, value| {
         let Some(ui) = weak.upgrade() else { return };
@@ -1440,6 +1719,95 @@ fn install_controls_with_audio_export_services(
             "seek-relative" => Action::Seek(value as f64),
             "seek" => Action::SeekAbsolute(value as f64),
             "speed" => Action::SetSpeed(value as f64),
+            "skip-intro" => {
+                let snapshot = intro_snapshot();
+                let action = intro_skip_action(
+                    snapshot.as_ref(),
+                    ui.get_introdb_imdb_id().as_str(),
+                    ui.get_introdb_season().max(0) as u32,
+                    ui.get_introdb_episode().max(0) as u32,
+                    f64::from(ui.get_online_intro_start()),
+                    f64::from(ui.get_online_intro_end()),
+                );
+                let Some(action) = action else {
+                    ui.set_skip_intro_available(false);
+                    return;
+                };
+                action
+            }
+            "lookup-intro" => {
+                if ui.get_introdb_busy() {
+                    return;
+                }
+                if !ui.get_loaded() {
+                    ui.set_introdb_status("No episode is loaded".into());
+                    return;
+                }
+                let Some(identity) = player_services::EpisodeIdentity::new(
+                    ui.get_current_imdb_id().as_str(),
+                    ui.get_current_season().max(0) as u32,
+                    ui.get_current_episode().max(0) as u32,
+                )
+                .ok() else {
+                    ui.set_introdb_status(
+                        "Add IMDb ID, season and episode tags to look up markers".into(),
+                    );
+                    return;
+                };
+                let (imdb_id, season, episode, generation) = (
+                    identity.imdb_id().to_owned(),
+                    identity.season(),
+                    identity.episode(),
+                    ui.get_media_generation(),
+                );
+                let weak = weak.clone();
+                let cancellation = begin_intro_lookup(&intro_lookup_cancel);
+                let intro_lookup = intro_lookup.clone();
+                ui.set_introdb_busy(true);
+                ui.set_introdb_status("Looking up episode markers…".into());
+                std::thread::spawn(move || {
+                    let result = intro_lookup(
+                        player_services::EpisodeIdentity::new(&imdb_id, season, episode)
+                            .expect("captured identity was validated before starting lookup"),
+                        cancellation.clone(),
+                    );
+                    let cancellation_for_callback = cancellation.clone();
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        if cancellation_for_callback.load(Ordering::Acquire)
+                            || ui.get_media_generation() != generation
+                            || ui.get_current_imdb_id().as_str() != imdb_id
+                            || ui.get_current_season().max(0) as u32 != season
+                            || ui.get_current_episode().max(0) as u32 != episode
+                        {
+                            return;
+                        }
+                        ui.set_introdb_busy(false);
+                        match result {
+                            Ok(Some(segment)) => {
+                                ui.set_introdb_imdb_id(imdb_id.into());
+                                ui.set_introdb_season(season as i32);
+                                ui.set_introdb_episode(episode as i32);
+                                ui.set_online_intro_start(segment.start_seconds as f32);
+                                ui.set_online_intro_end(segment.end_seconds as f32);
+                                ui.set_introdb_status("Intro markers found".into());
+                                let target = intro_segment_is_active(
+                                    ui.get_loaded(),
+                                    f64::from(ui.get_position()),
+                                    f64::from(ui.get_duration()),
+                                    segment.start_seconds,
+                                    segment.end_seconds,
+                                );
+                                if target {
+                                    ui.set_skip_intro_available(true);
+                                }
+                            }
+                            Ok(None) => ui.set_introdb_status("No intro marker found".into()),
+                            Err(_) => ui.set_introdb_status("IntroDB lookup failed".into()),
+                        }
+                    });
+                });
+                return;
+            }
             "volume" => Action::Volume(value as f64),
             "select" if value >= 0.0 => Action::Select(value as usize),
             "audio-track" if value > 0.0 => Action::AudioTrack(value as u32),
@@ -1453,7 +1821,7 @@ fn install_controls_with_audio_export_services(
                 None => return,
             },
         };
-        dispatch(&ui, &controller, &playback, action);
+        intro_action_dispatch(action);
     });
     let (weak, controller, playback) = (ui.as_weak(), state.clone(), engine.clone());
     ui.on_open_url(move |url| {
@@ -1891,6 +2259,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+    let intro_lookup_cancel = Rc::new(RefCell::new(None));
+    let pip_window = install_controls_with_intro_lookup_cancel(
+        &ui,
+        &state,
+        &engine,
+        intro_lookup_cancel.clone(),
+    );
     let _controller_timer = controller_navigation::install(&ui, state.clone(), engine.clone());
     shader_ui::install(&ui, &engine);
     profile_ui::install(&ui, &engine);
@@ -1916,6 +2291,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let media_attach_error = Rc::new(RefCell::new(None::<String>));
         let error_for_refresh = media_attach_error.clone();
         let generation_for_refresh = preview_generation.clone();
+        let intro_lookup_for_refresh = intro_lookup_cancel.clone();
         ui.on_native_snapshot_ready(move || {
             if let Some(ui) = weak.upgrade() {
                 if let Some(snapshot) = status_source.snapshot() {
@@ -1923,11 +2299,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         thumbnails.clear();
                         ui.set_thumbnail_available(false);
                     }
-                    refresh(
+                    refresh_inner(
                         &ui,
                         &controller,
                         &generation_for_refresh,
                         &snapshot,
+                        Some(&intro_lookup_for_refresh),
                         &mut previous.borrow_mut(),
                     );
                     if let Some(pip) = snapshot_pip.borrow().as_ref() {
