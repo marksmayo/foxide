@@ -6,8 +6,8 @@ use super::*;
 use cadence_window::CadenceWindow;
 use slint::ComponentHandle;
 use std::{
-    cell::RefCell,
-    collections::HashSet,
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     rc::Rc,
     time::{Duration, Instant},
@@ -17,11 +17,20 @@ slint::slint! {
     export component VideoProbe inherits Window {
         width: 320px; height: 180px; background: lime;
         in property <image> frame;
+        in property <image> thumbnail-frame;
+        in property <bool> thumbnail-available: false;
         in property <bool> clip-video: true;
         Rectangle {
             clip: root.clip-video;
             border-radius: 12px;
-            Image { source: root.frame; image-fit: fill; }
+            // Leave the right side uncovered so preview pixels can be
+            // distinguished from the main video beneath them.
+            Image { source: root.frame; width: 180px; height: 180px; image-fit: fill; }
+        }
+        if (root.thumbnail-available): Image {
+            source: root.thumbnail-frame;
+            x: 192px; y: 8px; width: 120px; height: 68px;
+            image-fit: contain;
         }
     }
 }
@@ -43,7 +52,7 @@ fn publishing_a_new_frame_invalidates_layers_even_when_texture_identity_is_reuse
     slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
     let ui = VideoProbe::new().unwrap();
     let frame = slint::Image::from_rgba8(slint::SharedPixelBuffer::new(8, 8));
-    publish_frame(frame.clone(), &|image| ui.set_frame(image));
+    publish_frame(frame.clone(), None, &|image, _| ui.set_frame(image));
     // Use the same dependency tracker as Slint's rounded-layer cache. This
     // checks invalidation itself, without needing a native window or GPU.
     let source = Box::pin(slint::private_unstable_api::re_exports::Property::<
@@ -62,7 +71,7 @@ fn publishing_a_new_frame_invalidates_layers_even_when_texture_identity_is_reuse
         "The initial layer must be clean before the next frame"
     );
     // GPU pixels can change while texture id, dimensions and origin stay equal.
-    publish_frame(frame.clone(), &|image| ui.set_frame(image));
+    publish_frame(frame.clone(), None, &|image, _| ui.set_frame(image));
     assert!(
         tracker.is_dirty(),
         "A new frame with reused image identity did not invalidate the cached video layer"
@@ -81,6 +90,8 @@ struct Samples {
     summaries: Vec<String>,
     colors: Vec<[u8; 6]>,
     read_errors: Vec<u32>,
+    thumbnail_frames: HashMap<u64, u64>,
+    thumbnail_pixels: Vec<[u8; 6]>,
     upright: usize,
     inverted: usize,
     frames: HashSet<u64>,
@@ -117,7 +128,13 @@ fn run_compositor_probe(actions: bool) {
         .unwrap();
     let ui = VideoProbe::new().unwrap();
     let engine = Rc::new(Engine::new().unwrap());
+    let thumbnails = Arc::new(crate::ThumbnailController::new());
     let samples = Rc::new(RefCell::new(Samples::default()));
+    let pip_active = Rc::new(Cell::new(false));
+    let pip_frame_count = Rc::new(Cell::new(0_usize));
+    let ready_buckets = Rc::new(RefCell::new(HashSet::<u64>::new()));
+    let displayed_bucket = Rc::new(std::cell::Cell::new(None::<u64>));
+    let second_requested = Rc::new(std::cell::Cell::new(false));
     let graphics = Rc::new(RefCell::new(None::<glow::Context>));
     let started = Instant::now();
     let weak_size = ui.as_weak();
@@ -127,9 +144,17 @@ fn run_compositor_probe(actions: bool) {
     let errors = samples.clone();
     let observations = samples.clone();
     let load_engine = engine.clone();
-    attach_observed(
+    let observer_thumbnails = thumbnails.clone();
+    let observer_buckets = ready_buckets.clone();
+    let observer_displayed_bucket = displayed_bucket.clone();
+    let observer_second_requested = second_requested.clone();
+    let observer_pip_active = pip_active.clone();
+    let observer_pip_frames = pip_frame_count.clone();
+    let observer_fixture = fixture.clone();
+    attach_inner(
         ui.window(),
         &engine,
+        Some(thumbnails.clone()),
         move || {
             weak_size
                 .upgrade()
@@ -139,9 +164,41 @@ fn run_compositor_probe(actions: bool) {
                 })
                 .unwrap_or((1, 1))
         },
-        move |frame| {
+        move || observer_pip_active.get(),
+        move |frame, pip_frame| {
             if let Some(w) = weak_image.upgrade() {
                 w.set_frame(frame);
+            }
+            if let Some(pip_frame) = pip_frame {
+                let size = pip_frame.size();
+                assert_eq!(size.width, 520, "PiP readback width must stay bounded");
+                assert_eq!(size.height, 294, "PiP readback height must stay bounded");
+                observer_pip_frames.set(observer_pip_frames.get() + 1);
+            }
+        },
+        {
+            let weak = ui.as_weak();
+            let controller = thumbnails.clone();
+            let buckets = ready_buckets.clone();
+            let displayed = displayed_bucket.clone();
+            move |frame, available| {
+                if let Some(w) = weak.upgrade() {
+                    w.set_thumbnail_frame(frame.clone());
+                    w.set_thumbnail_available(available);
+                }
+                if available {
+                    if let Some(request) = controller.current_request() {
+                        let bucket = (request.position / 2.0).floor() as u64;
+                        displayed.set(Some(bucket));
+                        buckets.borrow_mut().insert(bucket);
+                    } else {
+                        displayed.set(None);
+                    }
+                    assert_eq!(frame.size().width, 256);
+                    assert_eq!(frame.size().height, 144);
+                } else {
+                    displayed.set(None);
+                }
             }
         },
         move |error| errors.borrow_mut().errors.push(error),
@@ -173,11 +230,15 @@ fn run_compositor_probe(actions: bool) {
                     *graphics.borrow_mut() = Some(gl);
                 }
             } else if matches!(state, slint::RenderingState::AfterRendering) {
-                observations.borrow_mut().presentations += 1;
+                let presentation = {
+                    let mut samples = observations.borrow_mut();
+                    samples.presentations += 1;
+                    samples.presentations
+                };
                 let Some(w) = weak_probe.upgrade() else {
                     return;
                 };
-                if observations.borrow().presentations == 1 {
+                if presentation == 1 {
                     if w.get_frame().size().width != 0 || w.get_frame().size().height != 0 {
                         observations
                             .borrow_mut()
@@ -187,8 +248,17 @@ fn run_compositor_probe(actions: bool) {
                     // This only queues a control command; no normal libmpv API
                     // is called on the rendering thread.
                     load_engine
-                        .command(vec!["loadfile".into(), fixture.clone(), "replace".into()])
+                        .command(vec![
+                            "loadfile".into(),
+                            observer_fixture.clone(),
+                            "replace".into(),
+                        ])
                         .unwrap();
+                    assert!(observer_thumbnails.request(observer_fixture.clone(), 1, 2.0, 10.0));
+                } else if observer_buckets.borrow().contains(&1)
+                    && !observer_second_requested.replace(true)
+                {
+                    assert!(observer_thumbnails.request(observer_fixture.clone(), 1, 4.0, 10.0));
                 }
                 let size = w.window().size();
                 if size.width == 0 || size.height < 8 {
@@ -213,13 +283,13 @@ fn run_compositor_probe(actions: bool) {
                     );
                     gl.bind_framebuffer(glow::READ_FRAMEBUFFER, previous);
                 }
-                let pixel = |y: u32| {
-                    let i = ((y * size.width + size.width / 2) * 4) as usize;
+                let pixel = |x: u32, y: u32| {
+                    let i = ((y * size.width + x) * 4) as usize;
                     &pixels[i..i + 3]
                 };
                 // OpenGL readback row zero is the bottom of the final window.
-                let top = pixel(size.height * 7 / 8);
-                let bottom = pixel(size.height / 8);
+                let top = pixel(size.width / 4, size.height * 7 / 8);
+                let bottom = pixel(size.width / 4, size.height / 8);
                 let red = |p: &[u8]| p[0] > 150 && p[1] < 80 && p[2] < 80;
                 let blue = |p: &[u8]| p[2] > 150 && p[0] < 80 && p[1] < 80;
                 let mut samples = observations.borrow_mut();
@@ -248,6 +318,37 @@ fn run_compositor_probe(actions: bool) {
                     samples
                         .colors
                         .push([top[0], top[1], top[2], bottom[0], bottom[1], bottom[2]]);
+                }
+                if w.get_thumbnail_available() {
+                    // The preview sits on the lime background, outside the
+                    // main video rectangle. Red-over-blue pixels prove that
+                    // the decoded frame was uploaded and composited.
+                    let preview_top = pixel(200, size.height - 20);
+                    let preview_bottom = pixel(200, size.height - 67);
+                    if let Some(bucket) = observer_displayed_bucket.get() {
+                        let mut frame_hash = std::hash::DefaultHasher::new();
+                        for ui_y in 8..76 {
+                            let read_y = size.height - 1 - ui_y;
+                            for x in 192..312 {
+                                let i = ((read_y * size.width + x) * 4) as usize;
+                                pixels[i..i + 3].hash(&mut frame_hash);
+                            }
+                        }
+                        samples
+                            .thumbnail_frames
+                            .entry(bucket)
+                            .or_insert_with(|| frame_hash.finish());
+                    }
+                    if samples.thumbnail_pixels.len() < 8 {
+                        samples.thumbnail_pixels.push([
+                            preview_top[0],
+                            preview_top[1],
+                            preview_top[2],
+                            preview_bottom[0],
+                            preview_bottom[1],
+                            preview_bottom[2],
+                        ]);
+                    }
                 }
                 // SAFETY: the observer still runs with the same GL context current.
                 let read_error = unsafe { gl.get_error() };
@@ -278,6 +379,9 @@ fn run_compositor_probe(actions: bool) {
     let action_engine = engine.clone();
     let action_window = ui.as_weak();
     let progress = Rc::new(RefCell::new((None::<Instant>, 0_u32)));
+    let timer_buckets = ready_buckets.clone();
+    let timer_pip_active = pip_active.clone();
+    let timer_pip_frames = pip_frame_count.clone();
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(20),
@@ -353,8 +457,19 @@ fn run_compositor_probe(actions: bool) {
                 } else if started.elapsed() > Duration::from_secs(15) {
                     panic!("No presented video before transition test deadline");
                 }
-            } else if sample_clock.borrow().timing.finished(started.elapsed()) {
-                slint::quit_event_loop().unwrap();
+            } else {
+                let elapsed = started.elapsed();
+                let video_and_thumbnails_ready = sample_clock.borrow().timing.finished(elapsed)
+                    && timer_buckets.borrow().contains(&1)
+                    && timer_buckets.borrow().contains(&2);
+                if video_and_thumbnails_ready {
+                    timer_pip_active.set(true);
+                    if timer_pip_frames.get() > 0 || elapsed >= Duration::from_secs(20) {
+                        slint::quit_event_loop().unwrap();
+                    }
+                } else if elapsed >= Duration::from_secs(20) {
+                    slint::quit_event_loop().unwrap();
+                }
             }
         },
     );
@@ -376,6 +491,14 @@ fn run_compositor_probe(actions: bool) {
         samples.presentations, samples.colors, samples.read_errors
     );
     println!("[video-probe] summaries={:?}", samples.summaries);
+    println!(
+        "[video-probe] thumbnail_frames={:?}",
+        samples.thumbnail_frames
+    );
+    println!(
+        "[video-probe] thumbnail_pixels={:?}",
+        samples.thumbnail_pixels
+    );
     println!(
         "upright={}, inverted={}, unique_composited_frames={}, errors={:?}",
         samples.upright,
@@ -407,5 +530,60 @@ fn run_compositor_probe(actions: bool) {
         samples.frames.len() >= 75,
         "Video stalled: only {} distinct composited frames over five seconds after first presented video",
         samples.frames.len()
+    );
+    let buckets = ready_buckets.borrow();
+    let preview_engine = thumbnails.preview_engine();
+    let preview_snapshot = preview_engine.as_ref().and_then(|engine| engine.snapshot());
+    assert!(
+        buckets.contains(&1),
+        "first hover preview was not rendered; preview_engine={} loaded={} request_matches={} path_matches={} position={} duration={} error={:?} renderer_errors={:?}",
+        preview_engine.is_some(),
+        preview_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.loaded),
+        preview_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.requested_path.as_ref() == fixture.as_str()),
+        preview_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.path == fixture),
+        preview_snapshot
+            .as_ref()
+            .map_or(-1.0, |snapshot| snapshot.position),
+        preview_snapshot
+            .as_ref()
+            .map_or(-1.0, |snapshot| snapshot.duration),
+        preview_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.error.as_str()),
+        samples.errors
+    );
+    assert!(
+        buckets.contains(&2),
+        "second hover preview did not use another cache slot"
+    );
+    assert!(
+        samples.thumbnail_pixels.iter().any(|pixels| {
+            pixels[0] > 150
+                && pixels[1] < 80
+                && pixels[2] < 80
+                && pixels[5] > 150
+                && pixels[3] < 80
+                && pixels[4] < 80
+        }),
+        "the real-media thumbnail did not composite its red-over-blue fixture pixels"
+    );
+    assert!(
+        samples.thumbnail_frames.contains_key(&1) && samples.thumbnail_frames.contains_key(&2),
+        "real-media pixels were not captured for both requested time buckets"
+    );
+    assert!(
+        pip_frame_count.get() > 0,
+        "picture-in-picture did not publish its bounded CPU readback frame"
+    );
+    assert_ne!(
+        samples.thumbnail_frames.get(&1),
+        samples.thumbnail_frames.get(&2),
+        "hovering at different time buckets reused the same composited thumbnail frame"
     );
 }

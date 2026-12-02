@@ -1,6 +1,6 @@
 {
   "TOML": {
-    "lines": 239,
+    "lines": 238,
     "files": 9,
     "color": "9c4221"
   },
@@ -10,12 +10,12 @@
     "color": "000080"
   },
   "Rust": {
-    "lines": 18129,
-    "files": 83,
+    "lines": 19364,
+    "files": 85,
     "color": "dea584"
   },
   "Slint": {
-    "lines": 510,
+    "lines": 578,
     "files": 1,
     "color": "7c3aed"
   },
@@ -25,13 +25,13 @@
     "color": "5391fe"
   },
   "Python": {
-    "lines": 5926,
-    "files": 52,
+    "lines": 5763,
+    "files": 49,
     "color": "3776ab"
   },
   "YAML": {
-    "lines": 1402,
-    "files": 16,
+    "lines": 1320,
+    "files": 15,
     "color": "cb171e"
   }
 }
