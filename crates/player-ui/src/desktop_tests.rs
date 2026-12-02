@@ -25,7 +25,6 @@ fn benchmark_startup_is_explicit_and_preserves_speed_and_pause() {
     let invalid = Args::try_parse_from(["foxide-desktop", "--speed", "NaN"]).unwrap();
     assert!(startup_commands(&invalid).is_err());
 }
-
 use slint::{
     Model,
     platform::{
@@ -88,7 +87,7 @@ fn capture_customization(ui: &PlayerWindow, window: &MinimalSoftwareWindow, name
 }
 
 #[test]
-fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
+fn desktop_ui_reports_diagnostics_preserves_playback_and_dispatches_intro_skip() {
     let rendered_window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let (event_sender, event_receiver) = std::sync::mpsc::channel();
     slint::platform::set_platform(Box::new(TestPlatform(
@@ -107,6 +106,7 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
         .borrow_mut()
         .playlist
         .push(PathBuf::from("episode.mkv"));
+    state.borrow_mut().confirm_loaded(120.0);
     let episode = Snapshot {
         loaded: true,
         path,
@@ -279,8 +279,51 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
     );
     ui.set_panel("".into());
     let state = Rc::new(RefCell::new(UiState::default()));
-    install_controls(&ui, &state, &None);
+    state
+        .borrow_mut()
+        .playlist
+        .push(PathBuf::from("episode.mkv"));
+    state.borrow_mut().confirm_loaded(120.0);
+    let dispatched_actions = Rc::new(RefCell::new(Vec::new()));
+    let captured_actions = dispatched_actions.clone();
+    let dispatch_window = ui.as_weak();
+    let dispatch_state = state.clone();
+    install_controls_with_intro_snapshot_and_dispatch(
+        &ui,
+        &state,
+        &None,
+        Rc::new(RefCell::new(None)),
+        Arc::new(|_, _| Ok(None)),
+        Rc::new(|| {
+            Some(Snapshot {
+                loaded: true,
+                path: "episode.mkv".into(),
+                duration: 120.0,
+                position: 24.0,
+                imdb_id: "tt0903747".into(),
+                season: "1".into(),
+                episode: "2".into(),
+                ..Snapshot::default()
+            })
+        }),
+        Rc::new(move |action| {
+            captured_actions.borrow_mut().push(action.clone());
+            if let Some(ui) = dispatch_window.upgrade() {
+                dispatch(&ui, &dispatch_state, &None, action);
+            }
+        }),
+    );
     ui.set_loaded(true);
+    ui.set_skip_intro_available(true);
+    ui.set_introdb_imdb_id("tt0903747".into());
+    ui.set_introdb_season(1);
+    ui.set_introdb_episode(2);
+    ui.set_online_intro_start(20.0);
+    ui.set_online_intro_end(58.0);
+    ui.invoke_action("skip-intro".into(), 0.0);
+    assert_eq!(&*dispatched_actions.borrow(), &[Action::SeekAbsolute(58.0)]);
+    assert!(ui.get_status().contains("Playback engine unavailable"));
+    ui.set_status("".into());
     ui.set_has_video(true);
     ui.invoke_action("picture-in-picture".into(), 0.0);
     assert!(ui.get_picture_in_picture());
@@ -958,8 +1001,73 @@ fn desktop_ui_reports_diagnostic_log_failure_and_preserves_playback_state() {
         "Paused · 1.50×",
         "A newly loaded file replaces the opening status even when pause and speed are unchanged"
     );
+    snapshot.imdb_id = "tt0903747".into();
+    snapshot.season = "1".into();
+    snapshot.episode = "2".into();
+    snapshot.position = 20.0;
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
     let controls = Rc::new(RefCell::new(UiState::default()));
-    install_controls(&ui, &controls, &None);
+    let (lookup_sender, lookup_receiver) = std::sync::mpsc::channel();
+    install_controls_with_intro_lookup(
+        &ui,
+        &controls,
+        &None,
+        Rc::new(RefCell::new(None)),
+        Arc::new(move |identity, cancellation| {
+            lookup_sender
+                .send((
+                    identity.imdb_id().to_owned(),
+                    identity.season(),
+                    identity.episode(),
+                    cancellation.load(std::sync::atomic::Ordering::Acquire),
+                ))
+                .unwrap();
+            Ok(Some(player_services::IntroSegment {
+                start_seconds: 2.5,
+                end_seconds: 58.0,
+                confidence: Some(0.99),
+                submission_count: Some(8),
+            }))
+        }),
+    );
+    ui.invoke_action("lookup-intro".into(), 0.0);
+    assert!(ui.get_introdb_busy());
+    assert!(ui.get_introdb_status().contains("Looking up"));
+    assert_eq!(
+        lookup_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap(),
+        ("tt0903747".to_owned(), 1, 2, false)
+    );
+    let lookup_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while ui.get_introdb_busy() && std::time::Instant::now() < lookup_deadline {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+    assert!(!ui.get_introdb_busy());
+    assert_eq!(ui.get_introdb_status(), "Intro markers found");
+    assert!(ui.get_skip_intro_available());
+    assert_eq!(ui.get_introdb_imdb_id(), "tt0903747");
+    assert_eq!(ui.get_online_intro_start(), 2.5);
+    assert_eq!(ui.get_online_intro_end(), 58.0);
+    assert_eq!(
+        intro_skip_action(
+            Some(&snapshot),
+            ui.get_introdb_imdb_id().as_str(),
+            ui.get_introdb_season().max(0) as u32,
+            ui.get_introdb_episode().max(0) as u32,
+            f64::from(ui.get_online_intro_start()),
+            f64::from(ui.get_online_intro_end()),
+        ),
+        Some(Action::SeekAbsolute(58.0))
+    );
+    snapshot.position = 58.0;
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert!(
+        !ui.get_skip_intro_available(),
+        "the desktop menu must hide Skip intro when playback reaches the marker end"
+    );
     ui.invoke_open_url("file:///not-an-online-stream".into());
     assert!(ui.get_status().contains("HTTP"));
     ui.invoke_open_url("https://example.org/movie.mp4".into());
@@ -1342,6 +1450,73 @@ fn skip_intro_menu_action_seeks_to_the_next_chapter_boundary() {
 }
 
 #[test]
+fn replacing_or_cancelling_intro_lookup_stops_the_previous_request() {
+    let slot = RefCell::new(None);
+    let first = begin_intro_lookup(&slot);
+    assert!(!first.load(std::sync::atomic::Ordering::Acquire));
+
+    let second = begin_intro_lookup(&slot);
+    assert!(first.load(std::sync::atomic::Ordering::Acquire));
+    assert!(!second.load(std::sync::atomic::Ordering::Acquire));
+
+    cancel_intro_lookup(&slot);
+    assert!(second.load(std::sync::atomic::Ordering::Acquire));
+    assert!(slot.borrow().is_none());
+}
+
+#[test]
+fn changing_episode_identity_cancels_intro_lookup_but_identical_snapshots_keep_it() {
+    let slot = RefCell::new(None);
+    let previous = Snapshot {
+        path: "episode-one.mkv".into(),
+        imdb_id: "tt0903747".into(),
+        season: "1".into(),
+        episode: "2".into(),
+        ..Snapshot::default()
+    };
+    let active = begin_intro_lookup(&slot);
+
+    assert!(!cancel_intro_lookup_if_context_invalidated(
+        &previous, &previous, &slot
+    ));
+    assert!(!active.load(std::sync::atomic::Ordering::Acquire));
+
+    let next_episode = Snapshot {
+        episode: "3".into(),
+        ..previous.clone()
+    };
+    assert!(cancel_intro_lookup_if_context_invalidated(
+        &next_episode,
+        &previous,
+        &slot
+    ));
+    assert!(active.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[test]
+fn stopping_playback_cancels_an_intro_lookup_for_the_stopped_episode() {
+    let slot = RefCell::new(None);
+    let previous = Snapshot {
+        loaded: true,
+        path: "episode.mkv".into(),
+        imdb_id: "tt0903747".into(),
+        season: "1".into(),
+        episode: "2".into(),
+        ..Snapshot::default()
+    };
+    let stopped = Snapshot {
+        loaded: false,
+        ..previous.clone()
+    };
+    let active = begin_intro_lookup(&slot);
+
+    assert!(cancel_intro_lookup_if_context_invalidated(
+        &stopped, &previous, &slot
+    ));
+    assert!(active.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[test]
 fn intro_skip_requires_a_marked_current_chapter_and_a_safe_next_boundary() {
     let snapshot = Snapshot {
         loaded: true,
@@ -1422,6 +1597,25 @@ fn online_intro_marker_requires_matching_episode_identity_and_playback_range() {
     let mut no_identity = snapshot;
     no_identity.imdb_id.clear();
     assert!(introdb_identity(&no_identity).is_none());
+}
+
+#[test]
+fn online_intro_marker_is_not_available_at_its_end_boundary() {
+    let snapshot = Snapshot {
+        loaded: true,
+        position: 58.0,
+        duration: 120.0,
+        imdb_id: "tt0903747".into(),
+        season: "1".into(),
+        episode: "2".into(),
+        ..Snapshot::default()
+    };
+
+    assert_eq!(
+        online_intro_skip_target(&snapshot, "tt0903747", 1, 2, 2.5, 58.0),
+        None,
+        "the skip action should disappear once playback reaches the marker end"
+    );
 }
 
 #[test]
