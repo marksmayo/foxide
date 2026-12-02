@@ -646,7 +646,6 @@ mod tests {
         let mut session = SystemMediaSession {
             controls,
             identity: TrackIdentity::default(),
-            last_error: None,
             _command_timer: slint::Timer::default(),
         };
         session
