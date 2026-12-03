@@ -14,11 +14,9 @@ fn playlist(count: usize) -> Vec<PathBuf> {
 }
 
 fn state(count: usize, loaded: bool) -> UiState {
-    let mut state = UiState {
-        playlist: playlist(count),
-        selected: count / 2,
-        ..Default::default()
-    };
+    let mut state = UiState::default();
+    state.playlist = playlist(count);
+    state.selected = count / 2;
     if loaded {
         state.confirm_loaded(7200.0);
     }
