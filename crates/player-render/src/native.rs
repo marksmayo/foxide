@@ -518,6 +518,8 @@ pub struct Snapshot {
     pub volume: f64,
     pub muted: bool,
     pub hwdec: String,
+    pub audio_spdif: String,
+    pub audio_exclusive: String,
     pub has_artwork: bool,
     pub shader_count: usize,
     pub tracks: Arc<[Track]>,
@@ -1444,6 +1446,8 @@ impl Engine {
                         volume: client.number(c"volume"),
                         muted: client.get(c"mute") == "yes",
                         hwdec: client.get(c"hwdec-current"),
+                        audio_spdif: client.get(c"audio-spdif"),
+                        audio_exclusive: client.get(c"audio-exclusive"),
                         has_artwork,
                         shader_count,
                         tracks: tracks.clone(),
@@ -1904,6 +1908,61 @@ mod snapshot_allocation_tests {
             thread::sleep(Duration::from_millis(50));
         }
         panic!("libmpv snapshot did not expose the embedded intro marker chapters");
+    }
+
+    #[test]
+    #[ignore = "Native passthrough snapshot acceptance; requires libmpv"]
+    #[cfg(feature = "system-media-integration")]
+    fn native_snapshot_tracks_audio_passthrough_settings() {
+        use std::time::Instant;
+
+        const CODECS: &str = "ac3,eac3,dts,dts-hd,truehd";
+        let engine = Engine::new().expect("libmpv must be available");
+        engine.ready.store(true, Ordering::Release);
+        for (name, value) in [
+            ("vo", "null"),
+            ("ao", "null"),
+            ("audio-spdif", CODECS),
+            ("audio-exclusive", "yes"),
+        ] {
+            engine
+                .command(vec!["set".into(), name.into(), value.into()])
+                .unwrap();
+        }
+
+        let wait_for_settings = |audio_spdif: &str, audio_exclusive: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                let snapshot = engine.snapshot().unwrap_or_default();
+                assert!(
+                    snapshot.error.is_empty() && snapshot.command_error.is_empty(),
+                    "libmpv rejected passthrough settings: {} {}",
+                    snapshot.error,
+                    snapshot.command_error
+                );
+                if snapshot.audio_spdif == audio_spdif
+                    && snapshot.audio_exclusive == audio_exclusive
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            let snapshot = engine.snapshot().unwrap_or_default();
+            panic!(
+                "libmpv snapshot reported passthrough settings {:?}/{:?}, expected {:?}/{:?}",
+                snapshot.audio_spdif, snapshot.audio_exclusive, audio_spdif, audio_exclusive
+            );
+        };
+
+        wait_for_settings(CODECS, "yes");
+        engine
+            .command(vec!["set".into(), "audio-spdif".into(), "no".into()])
+            .unwrap();
+        engine
+            .command(vec!["set".into(), "audio-exclusive".into(), "no".into()])
+            .unwrap();
+        wait_for_settings("no", "no");
+        engine.command(vec!["stop".into()]).unwrap();
     }
 }
 

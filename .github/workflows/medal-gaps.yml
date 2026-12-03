@@ -115,6 +115,8 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: xvfb-run -a cargo test -p player-render --features gpu-integration,system-media-integration --lib --locked audio_visualization_renders_changing_waveform_pixels -- --ignored --nocapture
+      - name: Verify passthrough settings reach native player snapshots
+        run: cargo test -p player-render --features system-media-integration --lib --locked native_snapshot_tracks_audio_passthrough_settings -- --ignored --nocapture
       - name: Verify native intro markers reach player snapshots
         run: cargo test -p player-render --features system-media-integration --lib --locked native_snapshot_exposes_embedded_intro_chapter_markers -- --ignored --nocapture
       - name: Verify desktop menu commands on the native engine

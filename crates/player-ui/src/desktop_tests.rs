@@ -120,6 +120,56 @@ fn selected_video_track_changes_refresh_the_audio_visualization() {
 }
 
 #[test]
+fn audio_passthrough_rolls_back_when_a_later_engine_command_fails() {
+    let requested = vec![
+        vec!["set".into(), "audio-spdif".into(), "ac3,eac3,dts".into()],
+        vec!["set".into(), "audio-exclusive".into(), "yes".into()],
+    ];
+    let previous = vec![
+        vec!["set".into(), "audio-spdif".into(), "no".into()],
+        vec!["set".into(), "audio-exclusive".into(), "no".into()],
+    ];
+    let mut sent = Vec::new();
+
+    let result = execute_commands_with_rollback(&requested, &previous, |command| {
+        sent.push(command);
+        if sent.len() == 2 {
+            Err("exclusive audio was rejected".into())
+        } else {
+            Ok(())
+        }
+    });
+
+    assert_eq!(result, Err("exclusive audio was rejected".into()));
+    assert_eq!(
+        sent,
+        [
+            requested[0].clone(),
+            requested[1].clone(),
+            previous[0].clone(),
+            previous[1].clone()
+        ]
+    );
+}
+
+#[test]
+fn audio_passthrough_is_not_confirmed_without_engine_commands() {
+    assert_eq!(audio_passthrough_commands_from_effects(&[]), None);
+
+    let effects = [
+        Effect::Engine(vec!["set".into(), "audio-spdif".into(), "no".into()]),
+        Effect::Engine(vec!["set".into(), "audio-exclusive".into(), "no".into()]),
+    ];
+    assert_eq!(
+        audio_passthrough_commands_from_effects(&effects),
+        Some(vec![
+            vec!["set".into(), "audio-spdif".into(), "no".into()],
+            vec!["set".into(), "audio-exclusive".into(), "no".into()],
+        ])
+    );
+}
+
+#[test]
 fn audio_export_menu_actions_select_only_supported_output_profiles() {
     assert_eq!(
         audio_export_format_for_action("export-audio-wav"),
@@ -403,6 +453,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     );
     ui.set_panel("".into());
     let state = Rc::new(RefCell::new(UiState::default()));
+
     state.borrow_mut().loaded = true;
     let pip_window = install_controls(&ui, &state, &None);
     use std::io::{Seek, SeekFrom, Write};
@@ -521,7 +572,14 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     std::fs::remove_dir_all(disc_root).unwrap();
     state.borrow_mut().loaded = true;
     state.borrow_mut().paused = true;
+
     ui.set_loaded(true);
+    ui.invoke_action("audio-passthrough".into(), 1.0);
+    assert!(
+        !ui.get_audio_passthrough(),
+        "the menu must wait for native settings instead of accepting a queued request"
+    );
+    assert!(!state.borrow().audio_passthrough);
     ui.set_has_video(true);
     ui.set_media_title("Parallax.mkv".into());
     ui.set_paused(true);
@@ -1396,6 +1454,16 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         "Audio visualization frames must be visible without a source video track: {visualization_pixels} red pixels"
     );
     ui.set_audio_visualization(false);
+    snapshot.audio_spdif = "ac3,eac3,dts,dts-hd,truehd".into();
+    snapshot.audio_exclusive = "yes".into();
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert!(ui.get_audio_passthrough());
+    snapshot.audio_exclusive = "no".into();
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert!(
+        !ui.get_audio_passthrough(),
+        "passthrough requires both native settings to remain enabled"
+    );
     snapshot.command_error = "Unsupported optional renderer control".into();
     refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
     assert!(ui.get_loaded() && state.borrow().loaded);

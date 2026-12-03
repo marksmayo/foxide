@@ -243,6 +243,7 @@ export component PlayerWindow inherits Window {
     in-out property <bool> fullscreen-mode: false;
     in-out property <bool> muted: false;
     in-out property <bool> audio-visualization: false;
+    in-out property <bool> audio-passthrough: false;
     in-out property <bool> skip-intro-available: false;
     in-out property <bool> introdb-available: false;
     in-out property <bool> introdb-busy: false;
@@ -340,6 +341,7 @@ export component PlayerWindow inherits Window {
         }
         Menu { title: "Audio";
             MenuItem { title: "Music visualization"; checked: root.audio-visualization; enabled: root.loaded && !root.has-video; activated => { root.action("audio-visualization", root.audio-visualization ? 0 : 1); } }
+            MenuItem { title: "HD bitstream passthrough"; checked: root.audio-passthrough; enabled: root.loaded; activated => { root.action("audio-passthrough", root.audio-passthrough ? 0 : 1); } }
             Menu { title: "ReplayGain";
                 MenuItem { title: "Off"; enabled: root.loaded; activated => { root.action("replaygain", 0); } }
                 MenuItem { title: "Track gain"; enabled: root.loaded; activated => { root.action("replaygain", 1); } }

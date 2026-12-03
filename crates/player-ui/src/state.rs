@@ -1,6 +1,8 @@
 use player_render::audio_visualization_filter;
 use std::path::{Path, PathBuf};
 
+pub const HD_AUDIO_PASSTHROUGH_CODECS: &str = "ac3,eac3,dts,dts-hd,truehd";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Open(Vec<PathBuf>),
@@ -16,6 +18,7 @@ pub enum Action {
     Volume(f64),
     AudioTrack(u32),
     SetAudioVisualization { enabled: bool, audio_track_id: u32 },
+    SetAudioPassthrough(bool),
     SubtitleTrack(u32),
     TogglePlaylist,
     ToggleFullscreen,
@@ -377,6 +380,7 @@ pub struct UiState {
     pub paused: bool,
     pub muted: bool,
     pub audio_visualization: bool,
+    pub audio_passthrough: bool,
     pub duration: f64,
     pub selected: usize,
     pub playlist_visible: bool,
@@ -530,6 +534,13 @@ impl UiState {
         };
     }
 
+    pub fn sync_audio_passthrough(&mut self, audio_spdif: &str, audio_exclusive: &str) -> bool {
+        let enabled = audio_spdif == HD_AUDIO_PASSTHROUGH_CODECS && audio_exclusive == "yes";
+        let changed = self.audio_passthrough != enabled;
+        self.audio_passthrough = enabled;
+        changed
+    }
+
     #[inline]
     pub fn dispatch(&mut self, action: Action) -> Vec<Effect> {
         match action {
@@ -575,6 +586,22 @@ impl UiState {
                 enabled,
                 audio_track_id,
             } => self.set_audio_visualization(enabled, audio_track_id),
+            Action::SetAudioPassthrough(enabled) if self.loaded => vec![
+                Effect::Engine(vec![
+                    "set".into(),
+                    "audio-spdif".into(),
+                    if enabled {
+                        HD_AUDIO_PASSTHROUGH_CODECS.into()
+                    } else {
+                        "no".into()
+                    },
+                ]),
+                Effect::Engine(vec![
+                    "set".into(),
+                    "audio-exclusive".into(),
+                    if enabled { "yes" } else { "no" }.into(),
+                ]),
+            ],
             Action::SubtitleTrack(id) if self.loaded => vec![Effect::SubtitleTrack(id)],
             Action::TogglePlaylist => {
                 self.playlist_visible = !self.playlist_visible;
@@ -762,6 +789,51 @@ mod tests {
         );
         assert!(!state.audio_visualization);
         assert!(!state.loaded);
+    }
+    #[test]
+    fn hd_audio_passthrough_is_explicit_and_requires_loaded_media() {
+        let mut state = UiState::default();
+        assert!(state.dispatch(Action::SetAudioPassthrough(true)).is_empty());
+        state.confirm_loaded(30.0);
+        assert_eq!(
+            state.dispatch(Action::SetAudioPassthrough(true)),
+            vec![
+                Effect::Engine(vec![
+                    "set".into(),
+                    "audio-spdif".into(),
+                    super::HD_AUDIO_PASSTHROUGH_CODECS.into()
+                ]),
+                Effect::Engine(vec!["set".into(), "audio-exclusive".into(), "yes".into()]),
+            ]
+        );
+        assert!(
+            !state.audio_passthrough,
+            "the menu reflects engine-accepted state"
+        );
+        assert!(state.sync_audio_passthrough(super::HD_AUDIO_PASSTHROUGH_CODECS, "yes"));
+        assert!(state.audio_passthrough);
+        assert_eq!(
+            state.dispatch(Action::SetAudioPassthrough(false)),
+            vec![
+                Effect::Engine(vec!["set".into(), "audio-spdif".into(), "no".into()]),
+                Effect::Engine(vec!["set".into(), "audio-exclusive".into(), "no".into()]),
+            ]
+        );
+        assert!(state.audio_passthrough);
+        assert!(state.sync_audio_passthrough("no", "no"));
+        assert!(!state.audio_passthrough);
+    }
+
+    #[test]
+    fn passthrough_menu_waits_for_both_native_settings() {
+        let mut state = UiState::default();
+        state.confirm_loaded(30.0);
+        state.dispatch(Action::SetAudioPassthrough(true));
+        assert!(!state.audio_passthrough);
+        assert!(!state.sync_audio_passthrough(super::HD_AUDIO_PASSTHROUGH_CODECS, "no"));
+        assert!(!state.audio_passthrough);
+        assert!(state.sync_audio_passthrough(super::HD_AUDIO_PASSTHROUGH_CODECS, "yes"));
+        assert!(state.audio_passthrough);
     }
 
     #[test]
