@@ -410,10 +410,9 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     }
     ui.window().set_size(slint::PhysicalSize::new(1180, 770));
     ui.show().unwrap();
-    let controller_state = Rc::new(RefCell::new(UiState {
-        loaded: true,
-        ..UiState::default()
-    }));
+    let mut controller_state = UiState::default();
+    controller_state.loaded = true;
+    let controller_state = Rc::new(RefCell::new(controller_state));
     let _controller_timer = controller_navigation::install(&ui, controller_state.clone(), None);
     for action in [
         controller_navigation::ControllerAction::FocusPrevious,
@@ -1039,6 +1038,63 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     assert_eq!(actions.borrow().len(), action_count);
     ui.set_loaded(true);
     actions.borrow_mut().clear();
+    ui.set_panorama_active(true);
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position: slint::LogicalPosition::new(700.0, 350.0),
+            button: slint::platform::PointerEventButton::Left,
+        });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(710.0, 340.0),
+        });
+    assert_eq!(
+        &*actions.borrow(),
+        &[
+            ("panorama-yaw".into(), -5.0),
+            ("panorama-pitch".into(), 5.0)
+        ]
+    );
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(720.0, 330.0),
+        });
+    assert_eq!(
+        &*actions.borrow(),
+        &[
+            ("panorama-yaw".into(), -5.0),
+            ("panorama-pitch".into(), 5.0),
+            ("panorama-yaw".into(), -5.0),
+            ("panorama-pitch".into(), 5.0),
+        ],
+        "drag navigation updates incrementally while the pointer moves"
+    );
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+            position: slint::LogicalPosition::new(720.0, 330.0),
+            button: slint::platform::PointerEventButton::Left,
+        });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(700.0, 350.0),
+            delta_x: 20.0,
+            delta_y: 10.0,
+        });
+    assert_eq!(
+        &actions.borrow()[4..],
+        &[
+            ("panorama-yaw".into(), -10.0),
+            ("panorama-pitch".into(), -5.0)
+        ]
+    );
+    ui.set_panorama_active(false);
+    actions.borrow_mut().clear();
+    ui.set_panorama_active(true);
+    ui.invoke_open_url("https://example.test/next.mp4".into());
+    assert!(
+        !ui.get_panorama_active(),
+        "opening a new URL exits panorama mode"
+    );
     assert!(ui.invoke_shortcut("k".into(), true, false, false, false));
     assert_eq!(&*actions.borrow(), &[("pause".into(), 0.0)]);
     ui.invoke_save_binding("F2".into(), "next".into());
@@ -1687,6 +1743,8 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         false,
     );
     assert_eq!(controls.borrow().playlist.len(), 2);
+    ui.set_loaded(true);
+    ui.set_has_video(true);
     for (name, value) in [
         ("pause", 0.0),
         ("mute", 0.0),
@@ -1698,6 +1756,8 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         ("subtitle-track", 1.0),
         ("subtitle-track", 0.0),
         ("frame-step", 0.0),
+        ("stereo-3d", 1.0),
+        ("panorama-360", 1.0),
     ] {
         controls.borrow_mut().confirm_loaded(120.0);
         ui.invoke_action(name.into(), value);
@@ -2180,12 +2240,10 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
 
 #[test]
 fn navigation_clears_active_visualization_before_loading_the_next_track() {
-    let mut state = UiState {
-        playlist: vec!["first.flac".into(), "second.flac".into()],
-        loaded: true,
-        audio_visualization: true,
-        ..UiState::default()
-    };
+    let mut state = UiState::default();
+    state.playlist = vec!["first.flac".into(), "second.flac".into()];
+    state.loaded = true;
+    state.audio_visualization = true;
     let effects = dispatch_action(&mut state, Action::Next);
     assert_eq!(
         effects,
@@ -2201,11 +2259,9 @@ fn navigation_clears_active_visualization_before_loading_the_next_track() {
 
 #[test]
 fn invalid_navigation_does_not_clear_active_visualization() {
-    let mut state = UiState {
-        playlist: vec!["only.flac".into()],
-        audio_visualization: true,
-        ..UiState::default()
-    };
+    let mut state = UiState::default();
+    state.playlist = vec!["only.flac".into()];
+    state.audio_visualization = true;
     assert!(dispatch_action(&mut state, Action::Next).is_empty());
     assert!(state.audio_visualization);
     assert_eq!(state.selected, 0);
@@ -2213,13 +2269,11 @@ fn invalid_navigation_does_not_clear_active_visualization() {
 
 #[test]
 fn stopping_clears_active_visualization_before_stopping_engine() {
-    let mut state = UiState {
-        playlist: vec!["current.flac".into(), "next.flac".into()],
-        selected: 0,
-        loaded: true,
-        audio_visualization: true,
-        ..UiState::default()
-    };
+    let mut state = UiState::default();
+    state.playlist = vec!["current.flac".into(), "next.flac".into()];
+    state.selected = 0;
+    state.loaded = true;
+    state.audio_visualization = true;
     assert_eq!(
         dispatch_action(&mut state, Action::Stop),
         [
@@ -2233,12 +2287,10 @@ fn stopping_clears_active_visualization_before_stopping_engine() {
 
 #[test]
 fn opening_a_queue_clears_active_visualization_before_loading() {
-    let mut state = UiState {
-        playlist: vec!["current.flac".into()],
-        loaded: true,
-        audio_visualization: true,
-        ..UiState::default()
-    };
+    let mut state = UiState::default();
+    state.playlist = vec!["current.flac".into()];
+    state.loaded = true;
+    state.audio_visualization = true;
     assert_eq!(
         dispatch_action(&mut state, Action::Open(vec!["replacement.flac".into()])),
         [
@@ -2252,12 +2304,10 @@ fn opening_a_queue_clears_active_visualization_before_loading() {
 
 #[test]
 fn opening_an_empty_queue_keeps_the_active_visualization() {
-    let mut state = UiState {
-        playlist: vec!["current.flac".into()],
-        loaded: true,
-        audio_visualization: true,
-        ..UiState::default()
-    };
+    let mut state = UiState::default();
+    state.playlist = vec!["current.flac".into()];
+    state.loaded = true;
+    state.audio_visualization = true;
     assert!(dispatch_action(&mut state, Action::Open(Vec::new())).is_empty());
     assert!(state.audio_visualization);
     assert!(state.loaded);
@@ -2266,11 +2316,9 @@ fn opening_an_empty_queue_keeps_the_active_visualization() {
 
 #[test]
 fn invalid_selection_keeps_the_visualization_filter_active() {
-    let mut state = UiState {
-        playlist: vec!["current.flac".into()],
-        audio_visualization: true,
-        ..UiState::default()
-    };
+    let mut state = UiState::default();
+    state.playlist = vec!["current.flac".into()];
+    state.audio_visualization = true;
     assert!(dispatch_action(&mut state, Action::Select(4)).is_empty());
     assert!(state.audio_visualization);
     assert_eq!(state.selected, 0);

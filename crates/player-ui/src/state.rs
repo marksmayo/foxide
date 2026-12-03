@@ -38,6 +38,14 @@ pub enum PlaybackControl {
     Flip(bool),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VideoControl {
+    Stereo3d(u8),
+    Panorama360(u8),
+    PanoramaYaw(f64),
+    PanoramaPitch(f64),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Load(PathBuf),
@@ -385,6 +393,12 @@ pub struct UiState {
     pub selected: usize,
     pub playlist_visible: bool,
     pub fullscreen: bool,
+    pub(crate) video_control: Box<VideoControlState>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct VideoControlState {
+    panorama_angles: Option<(f32, f32)>,
 }
 
 impl Action {
@@ -417,6 +431,86 @@ impl Action {
         };
         Some(Self::Playback(control))
     }
+}
+
+impl VideoControl {
+    pub fn from_ui_action(name: &str, value: f64) -> Option<Self> {
+        match name {
+            "stereo-3d"
+                if value.is_finite() && (0.0..=6.0).contains(&value) && value.fract() == 0.0 =>
+            {
+                Some(Self::Stereo3d(value as u8))
+            }
+            "panorama-360"
+                if value.is_finite() && (0.0..=6.0).contains(&value) && value.fract() == 0.0 =>
+            {
+                Some(Self::Panorama360(value as u8))
+            }
+            "panorama-yaw" if value.is_finite() && (-180.0..=180.0).contains(&value) => {
+                Some(Self::PanoramaYaw(value))
+            }
+            "panorama-pitch" if value.is_finite() && (-180.0..=180.0).contains(&value) => {
+                Some(Self::PanoramaPitch(value))
+            }
+            _ => None,
+        }
+    }
+
+    fn command(self) -> Option<Vec<String>> {
+        match self {
+            Self::Stereo3d(0) | Self::Panorama360(0) => Some(vec![
+                "vf".into(),
+                "remove".into(),
+                if matches!(self, Self::Stereo3d(_)) {
+                    "@foxide-stereo3d"
+                } else {
+                    "@foxide-panorama360"
+                }
+                .into(),
+            ]),
+            Self::Stereo3d(mode @ 1..=6) => {
+                let (input, output) = match mode {
+                    1 => ("sbsl", "arcd"),
+                    2 => ("sbsl", "abl"),
+                    3 => ("sbsr", "arcd"),
+                    4 => ("sbsr", "sbsl"),
+                    5 => ("abl", "arcd"),
+                    6 => ("abl", "sbsl"),
+                    _ => unreachable!(),
+                };
+                Some(vec![
+                    "vf".into(),
+                    "add".into(),
+                    format!("@foxide-stereo3d:lavfi=[stereo3d=in={input}:out={output}]"),
+                ])
+            }
+            Self::Panorama360(mode @ 1..=6) => {
+                let (yaw, pitch) = match mode {
+                    1 => (0.0, 0.0),
+                    2 => (-90.0, 0.0),
+                    3 => (90.0, 0.0),
+                    4 => (180.0, 0.0),
+                    5 => (0.0, 45.0),
+                    6 => (0.0, -45.0),
+                    _ => unreachable!(),
+                };
+                Some(panorama_filter_command(yaw, pitch))
+            }
+            Self::PanoramaYaw(_) | Self::PanoramaPitch(_) => None,
+            _ => None,
+        }
+    }
+}
+
+#[inline(never)]
+fn panorama_filter_command(yaw: f64, pitch: f64) -> Vec<String> {
+    vec![
+        "vf".into(),
+        "add".into(),
+        format!(
+            "@foxide-panorama360:lavfi=[v360=input=e:output=flat:w=1280:h=720:h_fov=90:v_fov=60:yaw={yaw}:pitch={pitch}]"
+        ),
+    ]
 }
 
 impl PlaybackControl {
@@ -655,11 +749,74 @@ impl UiState {
         self.loaded = false;
         vec![Effect::Load(self.playlist[index].clone())]
     }
+
+    pub fn dispatch_video_control(&mut self, control: VideoControl) -> Vec<Effect> {
+        if !self.loaded {
+            return Vec::new();
+        }
+        match control {
+            VideoControl::Panorama360(_)
+            | VideoControl::PanoramaYaw(_)
+            | VideoControl::PanoramaPitch(_) => self.video_control.panorama(control),
+            _ => control.command().map(Effect::Engine).into_iter().collect(),
+        }
+    }
+
+    pub fn reset_video_control_state(&mut self) {
+        *self.video_control = VideoControlState::default();
+    }
+}
+
+impl VideoControlState {
+    #[inline(never)]
+    fn panorama(&mut self, control: VideoControl) -> Vec<Effect> {
+        match control {
+            VideoControl::Panorama360(mode) => {
+                self.panorama_angles = match mode {
+                    0 => None,
+                    1 => Some((0.0, 0.0)),
+                    2 => Some((-90.0, 0.0)),
+                    3 => Some((90.0, 0.0)),
+                    4 => Some((180.0, 0.0)),
+                    5 => Some((0.0, 45.0)),
+                    6 => Some((0.0, -45.0)),
+                    _ => return Vec::new(),
+                };
+                control.command().map(Effect::Engine).into_iter().collect()
+            }
+            VideoControl::PanoramaYaw(delta) => {
+                let Some((yaw, pitch)) = self.panorama_angles else {
+                    return Vec::new();
+                };
+                let yaw = (f64::from(yaw) + delta + 180.0).rem_euclid(360.0) - 180.0;
+                let yaw = yaw as f32;
+                self.panorama_angles = Some((yaw, pitch));
+                vec![Effect::Engine(panorama_filter_command(
+                    f64::from(yaw),
+                    f64::from(pitch),
+                ))]
+            }
+            VideoControl::PanoramaPitch(delta) => {
+                let Some((yaw, pitch)) = self.panorama_angles else {
+                    return Vec::new();
+                };
+                let pitch = (f64::from(pitch) + delta).clamp(-89.0, 89.0) as f32;
+                self.panorama_angles = Some((yaw, pitch));
+                vec![Effect::Engine(panorama_filter_command(
+                    f64::from(yaw),
+                    f64::from(pitch),
+                ))]
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, DiscKind, DiscNavigationAction, Effect, UiState, udf_descriptor_crc};
+    use super::{
+        Action, DiscKind, DiscNavigationAction, Effect, UiState, VideoControl, udf_descriptor_crc,
+    };
 
     fn udf_test_descriptor(identifier: u16, location: u32) -> [u8; 2_048] {
         let mut descriptor = [0_u8; 2_048];
@@ -789,6 +946,101 @@ mod tests {
         );
         assert!(!state.audio_visualization);
         assert!(!state.loaded);
+    }
+
+    #[test]
+    fn stereo_modes_emit_owned_filters_and_off_removes_only_owned_filter() {
+        let mut state = UiState::default();
+        state.confirm_loaded(10.0);
+        for (mode, output) in [
+            (1.0, "sbsl:out=arcd"),
+            (2.0, "sbsl:out=abl"),
+            (3.0, "sbsr:out=arcd"),
+            (4.0, "sbsr:out=sbsl"),
+            (5.0, "abl:out=arcd"),
+            (6.0, "abl:out=sbsl"),
+        ] {
+            let effects = state
+                .dispatch_video_control(VideoControl::from_ui_action("stereo-3d", mode).unwrap());
+            assert!(matches!(&effects[..], [Effect::Engine(args)] if args[2].contains(output)));
+        }
+        assert_eq!(
+            state.dispatch_video_control(VideoControl::from_ui_action("stereo-3d", 0.0).unwrap()),
+            vec![Effect::Engine(vec![
+                "vf".into(),
+                "remove".into(),
+                "@foxide-stereo3d".into()
+            ])]
+        );
+    }
+
+    #[test]
+    fn panorama_presets_drag_and_off_are_bounded_and_owned() {
+        let mut state = UiState::default();
+        state.confirm_loaded(10.0);
+        for (preset, expected) in [
+            (1.0, "yaw=0:pitch=0"),
+            (2.0, "yaw=-90:pitch=0"),
+            (3.0, "yaw=90:pitch=0"),
+            (4.0, "yaw=180:pitch=0"),
+            (5.0, "yaw=0:pitch=45"),
+            (6.0, "yaw=0:pitch=-45"),
+        ] {
+            let effects = state.dispatch_video_control(
+                VideoControl::from_ui_action("panorama-360", preset).unwrap(),
+            );
+            assert!(matches!(&effects[..], [Effect::Engine(args)] if args[2].contains(expected)));
+        }
+        state.dispatch_video_control(VideoControl::from_ui_action("panorama-360", 1.0).unwrap());
+        state
+            .dispatch_video_control(VideoControl::from_ui_action("panorama-yaw", -12.125).unwrap());
+        state
+            .dispatch_video_control(VideoControl::from_ui_action("panorama-pitch", 120.0).unwrap());
+        assert_eq!(state.video_control.panorama_angles, Some((-12.125, 89.0)));
+        assert!(VideoControl::from_ui_action("panorama-yaw", 181.0).is_none());
+        assert_eq!(
+            state
+                .dispatch_video_control(VideoControl::from_ui_action("panorama-360", 0.0).unwrap()),
+            vec![Effect::Engine(vec![
+                "vf".into(),
+                "remove".into(),
+                "@foxide-panorama360".into()
+            ])]
+        );
+        assert!(
+            state
+                .dispatch_video_control(VideoControl::from_ui_action("panorama-yaw", 1.0).unwrap())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn resetting_video_control_state_clears_panorama_drag_state() {
+        let mut state = UiState::default();
+        state.confirm_loaded(10.0);
+        state.dispatch_video_control(VideoControl::from_ui_action("panorama-360", 1.0).unwrap());
+
+        state.reset_video_control_state();
+
+        assert!(
+            state
+                .dispatch_video_control(VideoControl::from_ui_action("panorama-yaw", 5.0).unwrap())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn video_controls_reject_invalid_values_and_do_nothing_without_loaded_media() {
+        for value in [-1.0, 0.5, 7.0, f64::NAN, f64::INFINITY] {
+            assert!(VideoControl::from_ui_action("stereo-3d", value).is_none());
+            assert!(VideoControl::from_ui_action("panorama-360", value).is_none());
+        }
+        let mut state = UiState::default();
+        assert!(
+            state
+                .dispatch_video_control(VideoControl::Stereo3d(1))
+                .is_empty()
+        );
     }
     #[test]
     fn hd_audio_passthrough_is_explicit_and_requires_loaded_media() {

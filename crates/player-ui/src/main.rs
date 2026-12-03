@@ -8,7 +8,7 @@ use clap::Parser;
 use player_cast::{CastController, CastEvent, CastOptions, CertificatePin};
 use player_render::{AudioExportFormat, Engine, Snapshot};
 use player_settings::Preferences;
-use player_ui::{Action, DiscKind, DiscNavigationAction, Effect, UiState};
+use player_ui::{Action, DiscKind, DiscNavigationAction, Effect, UiState, VideoControl};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{
     cell::{Cell, RefCell},
@@ -362,6 +362,12 @@ fn dispatch(
     };
     let mut state = state.borrow_mut();
     let effects = dispatch_action(&mut state, action);
+    if effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Load(_) | Effect::Stop))
+    {
+        state.reset_video_control_state();
+    }
     if let Some(disc_playback) = disc_playback {
         ui.set_disc_playback(disc_playback);
     }
@@ -462,6 +468,26 @@ fn dispatch(
     }
 }
 
+fn dispatch_video_control(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+    control: VideoControl,
+) {
+    for effect in state.borrow_mut().dispatch_video_control(control) {
+        let Effect::Engine(args) = effect else {
+            continue;
+        };
+        match engine {
+            Some(engine) => {
+                if let Err(error) = engine.command(args) {
+                    ui.set_status(error.into());
+                }
+            }
+            None => ui.set_status("Playback engine unavailable — see setup instructions".into()),
+        }
+    }
+}
 fn audio_passthrough_commands_from_effects(effects: &[Effect]) -> Option<Vec<Vec<String>>> {
     let commands = effects
         .iter()
@@ -1801,6 +1827,10 @@ fn install_controls_with_services(
     );
     ui.on_action(move |name, value| {
         let Some(ui) = weak.upgrade() else { return };
+        if let Some(control) = VideoControl::from_ui_action(name.as_str(), value as f64) {
+            dispatch_video_control(&ui, &controller, &playback, control);
+            return;
+        }
         if let Some(format) = audio_export_format_for_action(name.as_str()) {
             begin_audio_export(
                 &ui,
@@ -1822,6 +1852,12 @@ fn install_controls_with_services(
                 ui.set_status(error.into());
             }
             return;
+        }
+        if matches!(
+            name.as_str(),
+            "open" | "next" | "previous" | "select" | "stop"
+        ) {
+            ui.set_panorama_active(false);
         }
         if matches!(name.as_str(), "frame-step" | "frame-back-step")
             && (!ui.get_loaded() || !ui.get_has_video())
@@ -1998,6 +2034,7 @@ fn install_controls_with_services(
                 .iter()
                 .any(|prefix| url.starts_with(prefix))
             {
+                ui.set_panorama_active(false);
                 dispatch(
                     &ui,
                     &controller,
