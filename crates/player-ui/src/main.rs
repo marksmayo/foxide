@@ -339,6 +339,12 @@ fn dispatch(
     };
     let mut state = state.borrow_mut();
     let effects = state.dispatch(action);
+    if effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Load(_) | Effect::Stop))
+    {
+        state.reset_video_control_state();
+    }
     if let Some(disc_playback) = disc_playback {
         ui.set_disc_playback(disc_playback);
     }

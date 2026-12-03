@@ -390,7 +390,12 @@ pub struct UiState {
     pub selected: usize,
     pub playlist_visible: bool,
     pub fullscreen: bool,
-    pub panorama_angles: Option<(f32, f32)>,
+    pub(crate) video_control: Box<VideoControlState>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct VideoControlState {
+    panorama_angles: Option<(f32, f32)>,
 }
 
 impl Action {
@@ -631,7 +636,6 @@ impl UiState {
     pub fn dispatch(&mut self, action: Action) -> Vec<Effect> {
         match action {
             Action::Open(files) => {
-                self.panorama_angles = None;
                 self.playlist = files;
                 self.selected = 0;
                 self.loaded = false;
@@ -691,7 +695,6 @@ impl UiState {
                 Vec::new()
             }
             Action::Stop => {
-                self.panorama_angles = None;
                 self.loaded = false;
                 self.paused = false;
                 vec![Effect::Stop]
@@ -705,7 +708,6 @@ impl UiState {
     }
 
     fn select(&mut self, index: usize) -> Vec<Effect> {
-        self.panorama_angles = None;
         self.selected = index;
         self.loaded = false;
         vec![Effect::Load(self.playlist[index].clone())]
@@ -718,11 +720,17 @@ impl UiState {
         match control {
             VideoControl::Panorama360(_)
             | VideoControl::PanoramaYaw(_)
-            | VideoControl::PanoramaPitch(_) => self.panorama(control),
+            | VideoControl::PanoramaPitch(_) => self.video_control.panorama(control),
             _ => control.command().map(Effect::Engine).into_iter().collect(),
         }
     }
 
+    pub fn reset_video_control_state(&mut self) {
+        self.video_control = Box::default();
+    }
+}
+
+impl VideoControlState {
     #[inline(never)]
     fn panorama(&mut self, control: VideoControl) -> Vec<Effect> {
         match control {
@@ -841,7 +849,7 @@ mod tests {
             .dispatch_video_control(VideoControl::from_ui_action("panorama-yaw", -12.125).unwrap());
         state
             .dispatch_video_control(VideoControl::from_ui_action("panorama-pitch", 120.0).unwrap());
-        assert_eq!(state.panorama_angles, Some((-12.125, 89.0)));
+        assert_eq!(state.video_control.panorama_angles, Some((-12.125, 89.0)));
         assert!(VideoControl::from_ui_action("panorama-yaw", 181.0).is_none());
         assert_eq!(
             state
@@ -855,6 +863,21 @@ mod tests {
         assert!(
             state
                 .dispatch_video_control(VideoControl::from_ui_action("panorama-yaw", 1.0).unwrap())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn resetting_video_control_state_clears_panorama_drag_state() {
+        let mut state = UiState::default();
+        state.confirm_loaded(10.0);
+        state.dispatch_video_control(VideoControl::from_ui_action("panorama-360", 1.0).unwrap());
+
+        state.reset_video_control_state();
+
+        assert!(
+            state
+                .dispatch_video_control(VideoControl::from_ui_action("panorama-yaw", 5.0).unwrap())
                 .is_empty()
         );
     }

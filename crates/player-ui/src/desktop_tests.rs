@@ -292,10 +292,9 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     }
     ui.window().set_size(slint::PhysicalSize::new(1180, 770));
     ui.show().unwrap();
-    let controller_state = Rc::new(RefCell::new(UiState {
-        loaded: true,
-        ..UiState::default()
-    }));
+    let mut controller_state = UiState::default();
+    controller_state.loaded = true;
+    let controller_state = Rc::new(RefCell::new(controller_state));
     let _controller_timer = controller_navigation::install(&ui, controller_state.clone(), None);
     for action in [
         controller_navigation::ControllerAction::FocusPrevious,
