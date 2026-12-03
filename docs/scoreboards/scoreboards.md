@@ -11,9 +11,9 @@ Overall feature gold counts each feature once across applicable platforms; perfo
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| Foxide | 76 | 38 | 20 | 40 | 134 |
-| mpv | 67 | 30 | 10 | 43 | 107 |
-| VLC | 57 | 16 | 23 | 55 | 96 |
+| Foxide | 77 | 38 | 19 | 40 | 134 |
+| mpv | 66 | 29 | 12 | 43 | 107 |
+| VLC | 59 | 16 | 21 | 55 | 96 |
 | IINA | 33 | 0 | 0 | 46 | 33 |
 | Infuse | 21 | 0 | 0 | 58 | 21 |
 | Kodi | 20 | 0 | 0 | 60 | 20 |
@@ -34,9 +34,9 @@ Overall feature gold counts each feature once across applicable platforms; perfo
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| Foxide | 36 | 38 | 20 | 0 | 94 |
-| VLC | 32 | 16 | 23 | 0 | 71 |
-| mpv | 30 | 30 | 10 | 0 | 70 |
+| Foxide | 37 | 38 | 19 | 0 | 94 |
+| VLC | 34 | 16 | 21 | 0 | 71 |
+| mpv | 29 | 29 | 12 | 0 | 70 |
 | SMPlayer | 4 | 4 | 4 | 0 | 12 |
 | FFplay | 0 | 0 | 0 | 0 | 0 |
 | GOM Player | 0 | 0 | 0 | 0 | 0 |
@@ -84,9 +84,9 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| mpv | 59 | 15 | 5 | 43 | 79 |
-| Foxide | 48 | 23 | 11 | 40 | 82 |
-| VLC | 38 | 3 | 13 | 55 | 54 |
+| mpv | 57 | 15 | 7 | 43 | 79 |
+| Foxide | 51 | 21 | 10 | 40 | 82 |
+| VLC | 37 | 5 | 12 | 55 | 54 |
 | Kodi | 20 | 0 | 0 | 60 | 20 |
 | MPC-BE | 19 | 0 | 0 | 61 | 19 |
 | MPC-HC | 15 | 0 | 0 | 65 | 15 |
@@ -104,9 +104,9 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| mpv | 10 | 2 | 2 | 0 | 14 |
-| VLC | 3 | 1 | 5 | 0 | 9 |
-| Foxide | 2 | 10 | 2 | 0 | 14 |
+| mpv | 8 | 2 | 4 | 0 | 14 |
+| Foxide | 5 | 8 | 1 | 0 | 14 |
+| VLC | 2 | 3 | 4 | 0 | 9 |
 
 
 **Windows · Windowed playback · Foxide Desktop · Local**
@@ -219,10 +219,10 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| Foxide | 48 | 3 | 2 | 40 | 53 |
-| mpv | 38 | 9 | 3 | 43 | 50 |
+| Foxide | 46 | 6 | 1 | 40 | 53 |
+| mpv | 39 | 7 | 4 | 43 | 50 |
 | IINA | 33 | 0 | 0 | 46 | 33 |
-| VLC | 27 | 2 | 4 | 55 | 33 |
+| VLC | 28 | 1 | 4 | 55 | 33 |
 | Infuse | 21 | 0 | 0 | 58 | 21 |
 | Kodi | 19 | 0 | 0 | 60 | 19 |
 | SMPlayer | 13 | 0 | 0 | 66 | 13 |
@@ -235,9 +235,9 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| Foxide | 9 | 3 | 2 | 0 | 14 |
-| VLC | 3 | 2 | 4 | 0 | 9 |
-| mpv | 2 | 9 | 3 | 0 | 14 |
+| Foxide | 7 | 6 | 1 | 0 | 14 |
+| VLC | 4 | 1 | 4 | 0 | 9 |
+| mpv | 3 | 7 | 4 | 0 | 14 |
 
 <details><summary>macOS feature medals — shared gold</summary>
 
@@ -333,9 +333,9 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| Foxide | 57 | 12 | 7 | 40 | 76 |
-| mpv | 41 | 6 | 2 | 43 | 49 |
-| VLC | 39 | 11 | 6 | 55 | 56 |
+| Foxide | 57 | 11 | 8 | 40 | 76 |
+| VLC | 41 | 10 | 5 | 55 | 56 |
+| mpv | 41 | 7 | 1 | 43 | 49 |
 | Kodi | 18 | 0 | 0 | 60 | 18 |
 | SMPlayer | 16 | 4 | 4 | 66 | 24 |
 | Plex | 5 | 0 | 0 | 73 | 5 |
@@ -345,7 +345,7 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| VLC | 14 | 10 | 0 | 0 | 24 |
+| VLC | 16 | 8 | 0 | 0 | 24 |
 | Foxide | 12 | 6 | 6 | 0 | 24 |
 | SMPlayer | 4 | 4 | 4 | 0 | 12 |
 
@@ -354,9 +354,9 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 | Player | 🥇 | 🥈 | 🥉 | Non-medal | Total |
 |---|---:|---:|---:|---:|---:|
-| Foxide | 7 | 6 | 1 | 0 | 14 |
-| mpv | 6 | 6 | 2 | 0 | 14 |
-| VLC | 2 | 1 | 6 | 0 | 9 |
+| Foxide | 7 | 5 | 2 | 0 | 14 |
+| mpv | 6 | 7 | 1 | 0 | 14 |
+| VLC | 2 | 2 | 5 | 0 | 9 |
 
 <details><summary>Linux feature medals — shared gold</summary>
 
@@ -455,7 +455,7 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 **Windows · Software decode · Foxide CLI · Hosted**
 
-![Windows: every measured metric](./windows-39b03a79bc-scenarios.svg)
+![Windows: every measured metric](./windows-437afc9fa9-scenarios.svg)
 
 **Windows · Windowed playback · Foxide Desktop · Local**
 
@@ -471,7 +471,7 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 **macOS · Software decode · Foxide CLI · Hosted**
 
-![macOS: every measured metric](./macos-3f0520e050-scenarios.svg)
+![macOS: every measured metric](./macos-7c87abeb10-scenarios.svg)
 
 #### Linux
 
@@ -479,17 +479,17 @@ Windowed fields use **Foxide Desktop**; software-only fields use the **Foxide CL
 
 **Linux · Native UI actions · default application windows · Hosted**
 
-![Linux: every measured metric](./linux-4e25c42526-scenarios.svg)
+![Linux: every measured metric](./linux-fa0ace8216-scenarios.svg)
 
 **Linux · Software decode · Foxide CLI · Hosted**
 
-![Linux: every measured metric](./linux-b8f64bb31c-scenarios.svg)
+![Linux: every measured metric](./linux-33596787ec-scenarios.svg)
 
 ### Measurement details
 
-linux-hostedLinux-7.0.0-1018-aws-x86_64-with-glibc2.39x86_644 logical CPUs2026-12-02T21:13:35.105031+00:00linux-hosted · Linux-7.0.0-1018-aws-x86_64-with-glibc2.39 · x86_64 · 4 logical CPUs · 2026-12-02T21:13:35.105031+00:00.
+linux-hostedLinux-7.0.0-1020-azure-x86_64-with-glibc2.39x86_644 logical CPUs2026-12-03T00:39:16.038352+00:00linux-hosted · Linux-7.0.0-1020-azure-x86_64-with-glibc2.39 · x86_64 · 4 logical CPUs · 2026-12-03T00:39:16.038352+00:00.
 
-[Actions run](https://github.com/marksmayo/foxide/actions/runs/46971346113) · Source: `d10fae837237508a48b624d9ef335df439f21f57`. Freshness is per field; older platform results are retained with their original collection dates.
+[Actions run](https://github.com/marksmayo/foxide/actions/runs/47004777369) · Source: `3d623a3cb661a68da72e99d0541ebe6d656536f7`. Freshness is per field; older platform results are retained with their original collection dates.
 
 Sampling: 8s after engine readiness, 2s warmup excluded; randomized order (seed 20261115); cache state uncontrolled.
 
@@ -497,39 +497,39 @@ Sampling: 8s after engine readiness, 2s warmup excluded; randomized order (seed 
 
 | Metric | Foxide | VLC | mpv |
 |---|---:|---:|---:|
-| Engine playback restart latency | **88.2** ms | — | 92.8 ms |
+| Engine playback restart latency | 103 ms | — | **100** ms |
 | Paused video CPU | **0** % of one core | — | **0** % of one core |
 | Paused video steady RAM | **112** MiB | — | 113 MiB |
-| 1080p H.264 CPU | 28.4 % of one core | **28.1** % of one core | 28.6 % of one core |
+| 1080p H.264 CPU | 28.2 % of one core | 27.5 % of one core | **27.5** % of one core |
 | 1080p H.264 steady RAM | **131** MiB | 180 MiB | 131 MiB |
-| 4K60 HEVC 10-bit CPU | 205 % of one core | 206 % of one core | **203** % of one core |
-| 4K60 HEVC 10-bit steady RAM | 466 MiB | 956 MiB | **466** MiB |
-| 4K AV1 CPU | **159** % of one core | — | 159 % of one core |
+| 4K60 HEVC 10-bit CPU | **170** % of one core | 171 % of one core | 172 % of one core |
+| 4K60 HEVC 10-bit steady RAM | 466 MiB | 955 MiB | **466** MiB |
+| 4K AV1 CPU | **145** % of one core | — | 146 % of one core |
 | 4K AV1 steady RAM | **545** MiB | — | 545 MiB |
-| FLAC audio CPU | **0.49** % of one core | 0.823 % of one core | 0.49 % of one core |
-| FLAC audio steady RAM | 65.3 MiB | **29.4** MiB | 65.4 MiB |
-| 2× playback CPU | 57 % of one core | 55.8 % of one core | **55.5** % of one core |
-| 2× playback steady RAM | 132 MiB | 171 MiB | **132** MiB |
-| Peak playback RAM | 131 MiB | 180 MiB | **131** MiB |
+| FLAC audio CPU | 0.488 % of one core | 0.656 % of one core | **0.487** % of one core |
+| FLAC audio steady RAM | 65.1 MiB | **29.2** MiB | 65.1 MiB |
+| 2× playback CPU | 56.4 % of one core | **54.1** % of one core | 56.3 % of one core |
+| 2× playback steady RAM | 132 MiB | 180 MiB | **132** MiB |
+| Peak playback RAM | **131** MiB | 180 MiB | 131 MiB |
 
 Bold values are gold medians. — means no eligible comparable result. Trial evidence and exact cohort IDs:
 
 | Metric | Cohort | Trials per eligible entrant |
 |---|---|---:|
-| Engine playback restart latency | `software-null-output/avc1080/6afd22737ed7497b` | 3, 3 |
-| Paused video CPU | `software-null-output/paused/93065cb2d8258b04` | 3, 3 |
-| Paused video steady RAM | `software-null-output/paused/93065cb2d8258b04` | 3, 3 |
-| 1080p H.264 CPU | `software-null-output/avc1080/6afd22737ed7497b` | 3, 3, 3 |
-| 1080p H.264 steady RAM | `software-null-output/avc1080/6afd22737ed7497b` | 3, 3, 3 |
-| 4K60 HEVC 10-bit CPU | `software-null-output/hevc4k/4a3a430895e9b013` | 3, 3, 3 |
-| 4K60 HEVC 10-bit steady RAM | `software-null-output/hevc4k/4a3a430895e9b013` | 3, 3, 3 |
-| 4K AV1 CPU | `software-null-output/av14k/595153f1bf915932` | 3, 3 |
-| 4K AV1 steady RAM | `software-null-output/av14k/595153f1bf915932` | 3, 3 |
-| FLAC audio CPU | `software-null-output/flac/6bbba168c39f682a` | 3, 3, 3 |
-| FLAC audio steady RAM | `software-null-output/flac/6bbba168c39f682a` | 3, 3, 3 |
-| 2× playback CPU | `software-null-output/speed2x/d22c792a00de5a99` | 3, 3, 3 |
-| 2× playback steady RAM | `software-null-output/speed2x/d22c792a00de5a99` | 3, 3, 3 |
-| Peak playback RAM | `software-null-output/avc1080/6afd22737ed7497b` | 3, 3, 3 |
+| Engine playback restart latency | `software-null-output/avc1080/fb149fe6c7f027cc` | 3, 3 |
+| Paused video CPU | `software-null-output/paused/f9dc6ddfcba5c01c` | 3, 3 |
+| Paused video steady RAM | `software-null-output/paused/f9dc6ddfcba5c01c` | 3, 3 |
+| 1080p H.264 CPU | `software-null-output/avc1080/fb149fe6c7f027cc` | 3, 3, 3 |
+| 1080p H.264 steady RAM | `software-null-output/avc1080/fb149fe6c7f027cc` | 3, 3, 3 |
+| 4K60 HEVC 10-bit CPU | `software-null-output/hevc4k/17ab73a628b5ad65` | 3, 3, 3 |
+| 4K60 HEVC 10-bit steady RAM | `software-null-output/hevc4k/17ab73a628b5ad65` | 3, 3, 3 |
+| 4K AV1 CPU | `software-null-output/av14k/427bd121824d8e7c` | 3, 3 |
+| 4K AV1 steady RAM | `software-null-output/av14k/427bd121824d8e7c` | 3, 3 |
+| FLAC audio CPU | `software-null-output/flac/07a7c9c9ee169706` | 3, 3, 3 |
+| FLAC audio steady RAM | `software-null-output/flac/07a7c9c9ee169706` | 3, 3, 3 |
+| 2× playback CPU | `software-null-output/speed2x/d8809a4b10b63620` | 3, 3, 3 |
+| 2× playback steady RAM | `software-null-output/speed2x/d8809a4b10b63620` | 3, 3, 3 |
+| Peak playback RAM | `software-null-output/avc1080/fb149fe6c7f027cc` | 3, 3, 3 |
 
 </details>
 
