@@ -1,1 +1,360 @@
 
+{
+  "source_commit": "49ea079dbe63c703c880e6c5b7bc328286cdf6fd",
+  "objective": "Feature parity across every non-gold feature event; a medal requires accepted frontend behavior, not engine capability alone.",
+  "features": [
+    {
+      "id": "thumbnails",
+      "name": "Seekbar thumbnail previews",
+      "group": "Interface",
+      "stage": "accepted",
+      "acceptance": "Accepted after a Windows desktop UI smoke on 2026-11-26 using a generated local AVC clip in PR #37's exact build (head 748ca7d). Pointer hover at two timeline positions displayed distinct preview frames labeled 00:01 and 00:02 while playback stayed paused at 00:03. A left click then sought to 00:02.13. The smoke verified preview positioning, pointer updates, no seek on hover, and seek on click in the actual desktop frontend. PR #23 implementation uses a separate paused libmpv client, 16 MiB bounded GPU LRU cache, coalesced requests, keyboard support and accessibility. Slint eligibility tests, real-media compositor pixel/bucket checks, and all seven exact-head hosted workflows passed. This acceptance covers Windows desktop behavior; hosted cross-platform tests cover the other builds."
+    },
+    {
+      "id": "pip",
+      "name": "Native picture in picture",
+      "group": "Interface",
+
+      "stage": "in_progress",
+      "acceptance": "The base implementation is merged in PR #22: a compact always-on-top window with Play/Pause, Return and Close, preserving the prior size, position and window modes. Draft PR #36 (head ba4e45d) keeps the main player at its original size while opening PiP independently, copies and updates live frames and media state, clears stale frames for audio-only media or changed playback, forwards transport actions to the shared player callback, and keeps the View menu synchronized on Return/Close. Red/green UI tests cover the separate window lifecycle, copied/updated frames, current title/paused/status state, routed pause, hide/show, Return and menu state. All seven hosted checks passed on exact head ba4e45d: Code, Desktop UI, native helper, CodSpeed, Native controls, Windows packaging and Video compositor. Physical focus, multi-display behavior and physical multi-display presentation remain unverified; do not close this gap or claim a medal."
+    },
+    {
+      "id": "gapless",
+      "name": "Gapless audio playback",
+      "group": "Audio",
+      "stage": "in_progress",
+      "acceptance": "PR #26 implements queued gapless playback and frontend selection/Stop behavior; its automatic-advance tests, native PCM capture, and virtual PulseAudio loopback pass. PR #46 adds a 44.1 kHz → 48 kHz transition. On exact head ad09d2c, a red/green synthetic analyzer test exposed that the previous analyzer tolerated up to 20 ms of internal silence despite the 5 ms-window criterion. It now rejects any complete quiet 5 ms window, accepts a sub-5 ms transition, and still ignores capture-edge silence. Local Windows feature-gated player-render tests passed 18/18; four native tests remain ignored because they require generated fixtures, libmpv, or PulseAudio. Formatting and diff checks pass. All seven exact-head hosted workflows pass. CodSpeed reports no performance change (279 unchanged cases; five optimized-out and two syscall-dominated cases are not measurable). Physical multi-track listening and Previous/Next acceptance remain pending, so keep in progress and do not award a medal.\r\n\r\nOn PR #46 head `4876f86`, the desktop test now confirms the queue selection follows native automatic advance. Local desktop tests passed 53/53 and the default-feature workspace coverage gate passed at 90.63%. Exact-head Code checks exposed a rustfmt-only layout issue on Windows and Linux; commit `311668c` applies the formatting correction. Fresh Code checks are queued at run 46096734099. Exact-head hosted checks on `311668c` are pending. Physical listening and Previous/Next queue-control acceptance remain pending; no medal is claimed.\r\n\r\nOn corrected exact head `311668c`, fresh Code checks are queued at run 46096734099; Desktop UI 46097059511, Video compositor 46097059496, Native playback controls 46097059467, and Native helper 46097059487 were dispatched and remain pending.\r\n\r\nCI status refresh on corrected PR #46 head `311668c`: Code checks passed on Windows and Linux; macOS is queued. Native helper passed on Windows and Linux; macOS is queued. Desktop UI, compositor, and Native playback controls remain queued (runs 46096734099, 46097059511, 46097059496, 46097059467, and 46097059487). Physical listening and Previous/Next acceptance remain pending.\r\n\r\nExact-head CI refresh on PR #46 `311668c`: Video compositor, Windows packaging, Native playback controls, and CodSpeed passed; Code checks, Desktop UI, and native-helper passed on Windows/Linux, with their macOS jobs queued. Physical listening and Previous/Next acceptance remain pending.\r\n\r\nLocal Windows native PCM capture on PR #46 exact head `311668c`: generated 2-second mono 44.1 kHz and 48 kHz WAVs played through libmpv’s PCM writer. The capture reported 44.1 kHz, 176,400 samples, both 440 Hz and 880 Hz tracks, a 4,005 ms active span, and 0 ms longest internal silence. This is decoded PCM continuity evidence; physical device listening and Previous/Next acceptance remain pending. No medal is claimed.\r\n\r\nGapless analyzer alignment regression on draft PR #51 head `d99e291`: the new 5 ms silence regression initially passed incorrectly when the dropout began 100 samples off the old 5 ms chunk grid. A rolling 5 ms RMS scan checked at every sample now rejects both aligned and offset 5 ms dropouts, while a sub-5 ms transition and capture-edge silence still pass. Feature-gated player-render tests pass 19/19 runnable (4 native fixture/PulseAudio cases ignored); default workspace coverage is 90.59%, and formatting/diff checks pass. Exact-head hosted checks are pending. This only strengthens the acceptance analyzer; physical gapless listening and Previous/Next remain pending, so keep the feature in progress and award no medal.\r\n\r\nWindows native libmpv rerun on PR #51 head `d99e291`: generated 2-second 440 Hz and 880 Hz WAV fixtures at 44.1 kHz and 48 kHz completed through the playlist into the PCM writer. The 44.1 kHz capture contained 176,400 samples, both expected frequencies, a 4,000 ms active span, and 0 ms internal silence. This confirms decoded PCM continuity only; physical device listening and Previous/Next remain pending. PR #51 exact-head hosted workflows are in progress.\r\n\r\nPR #51 exact-head check completion: all seven hosted workflows passed on `d99e291`: Code checks 46197740348, Desktop UI 46197740457, Native playback controls 46197740333, Native helper 46197740382, Video compositor 46197740462, Windows packaging 46197740448, and CodSpeed 46197740308. CodSpeed workflow success is not a performance comparison claim. Feature remains in progress pending physical audio-device listening and Previous/Next acceptance."
+    },
+    {
+      "id": "disc",
+      "name": "DVD / Blu-ray structure playback",
+      "group": "Playback",
+      "stage": "in_progress",
+      "acceptance": "Implementation is in draft PR #31 at 1ebdd08: DVD/Blu-ray folder and ISO selection, structure validation, disc-menu navigation, and a dispatch-path performance follow-up. The ISO9660 validator now reads and checks the complete 2,048-byte primary volume descriptor; a seven-byte truncated header is rejected. RED/GREEN state coverage plus the desktop picker callback verify rejection, queue/disc-state preservation, and valid DVD ISO/Blu-ray UDF dispatch. Windows full desktop tests passed 50/50, and the updated picker callback test passed after the final assertion. Workspace line coverage passed at 90.90% before that test-only assertion; strict desktop Clippy, rustfmt, and diff checks passed. All seven exact-head hosted workflows passed on 1ebdd08; CodSpeed showed no measured change across 279 comparable benchmarks (five optimized-out and three syscall-dominated cases are not measurable). Physical DVD/Blu-ray, packaged-runtime support, and licensing review remain pending; keep in_progress and claim no medal.\r\n\r\nFollow-up in draft PR #52 (head 15224f9, stacked on PR #31): ISO9660 validation now requires a complete bounded descriptor sequence with exactly one primary descriptor and a terminator. The regression test rejected the previous behavior; the focused validation and full desktop-feature tests pass, workspace coverage is 90.99%, formatting and diff checks pass. Exact-head hosted CI is running. Physical disc and packaged-runtime acceptance remain pending; this gap stays in progress.\r\n\r\nPR #52 exact head `53e2a26` extends UDF validation: descriptor sequences shorter than 16 logical sectors are rejected per [ECMA TR/112 Part 5 (UDF 2.00)](https://ecma-international.org/wp-content/uploads/ECMA_TR-112-5_1st_edition_december_2023.pdf), and longer declared extents are accepted when their terminating descriptor appears within the 256-sector scan limit. The short-extent regression failed before the guard was added; the long-extent/early-terminator case passes. Local Windows checks pass: player-ui desktop suite 62/62, workspace coverage 91.93% lines, strict Clippy, rustfmt and diff checks. Exact-head hosted Windows packaging, Native playback controls, CodSpeed, and compositor pass; Desktop UI is in progress; Code checks and native helper are queued. Physical disc playback, packaging and licensing acceptance remain pending; keep in progress and claim no medal.\r\n\r\nUDF descriptor integrity regression on draft PR #52 exact head `1f1f8d3`: a new test corrupts the Logical Volume Descriptor body while keeping its tag CRC unchanged; the validator rejects it. The full desktop player-ui suite passes 63 tests, workspace coverage is 91.97% lines, strict Clippy and rustfmt pass. Exact-head hosted CI has started: Windows packaging, compositor, and Native playback controls are in progress; Code, Desktop UI, native helper, and CodSpeed are queued. This remains implementation/CI evidence only; physical disc playback and packaged/licensing acceptance remain pending, with no medal claimed.\r\n\r\nUDF extent-length correctness follow-up on PR #52 exact head `7b9d3b8`: a red test showed the old parser accepted a validly checksummed anchor whose Part 3 extent_ad length had a reserved high bit set. The validator now rejects values at or above 2^30 instead of masking those bits. Local Windows checks pass: player-ui desktop tests 64/64, workspace coverage 92.10% lines, strict Clippy and rustfmt. Seven exact-head hosted workflows are running or queued; CodSpeed is pending. This remains in progress pending device/packaged disc acceptance, with no medal claimed.\r\n\r\nOn exact PR #52 head `7b9d3b8`, all seven hosted workflows passed: Desktop UI [46351557617](https://github.com/marksmayo/foxide/actions/runs/46351557617), Code checks [46351557664](https://github.com/marksmayo/foxide/actions/runs/46351557664), CodSpeed [46351557566](https://github.com/marksmayo/foxide/actions/runs/46351557566), Windows packaging [46351557613](https://github.com/marksmayo/foxide/actions/runs/46351557613), Video compositor [46351557569](https://github.com/marksmayo/foxide/actions/runs/46351557569), Native playback controls [46351557568](https://github.com/marksmayo/foxide/actions/runs/46351557568), and Native video-site helper [46351557588](https://github.com/marksmayo/foxide/actions/runs/46351557588). CodSpeed workflow success is not a performance comparison. Physical/packaged disc playback and licensing review remain pending."
+    },
+    {
+      "id": "chromecast_output",
+      "name": "Chromecast video output",
+      "group": "Casting",
+      "stage": "in_progress",
+      "acceptance": "Pinned transport, restricted file serving and owned playback APIs pass real TLS/HTTP fixtures. Owner-confirmed silent H.264 playback and pause/seek/resume/stop passed on two receivers during a 30-second window. The desktop Cast menu supports manual local-address entry, bounded in-app certificate inspection, explicit pin review, opt-in bounded mDNS discovery, worker controls and loaded local media with supported audio containers. Remember/forget for up to 32 explicitly reviewed local receiver pins is implemented in local user preferences. Physical desktop UI/discovery use and audible playback remain unverified; codecs beyond tested H.264 remain unverified. Keep in progress and claim no casting medal until those acceptance checks are complete."
+    },
+    {
+      "id": "airplay_video_output",
+      "name": "AirPlay video output",
+      "group": "Casting",
+      "stage": "queued",
+      "acceptance": "Needs platform sender integration and receiver validation. A Samsung TV model was supplied privately; receiver-protocol support remains unverified."
+    },
+    {
+      "id": "airplay_audio_receiver",
+      "name": "AirPlay audio receiver",
+      "group": "Casting",
+      "stage": "queued",
+      "acceptance": "Needs receiver networking, protocol compatibility and audio output validation."
+    },
+    {
+      "id": "online_subtitles",
+      "name": "Search and download subtitles",
+      "group": "Subtitles",
+      "stage": "in_progress",
+      "acceptance": "PR #41 is merged after all seven hosted workflows passed on exact head 7aae91c. The desktop dialog searches and downloads validated SRT/ASS/SSA/WebVTT beside current local media and attaches the selection to playback; the API key remains in session memory and transfers are bounded, cancellable, and HTTPS-only. On that exact Windows source, player-services passed 22 tests, the desktop UI passed 33 tests with one interactive-session-only test ignored, and workspace line coverage passed at 92.28%. Deterministic provider/frontend behavior is verified; live OpenSubtitles account/provider behavior and visible playback against real media remain pending. No medal is claimed."
+    },
+    {
+      "id": "youtube_urls",
+      "name": "Video-site URL playback",
+      "group": "Network",
+      "stage": "accepted",
+      "acceptance": "Accepted at 8e1abde4e2785bb62495774ce6abac2c1ece57df: public desktop callbacks on all platforms, native metadata/protocol tests, live provider/decoder proof where applicable and actual compositor pixel proof. See acceptance.json for exact scope and jobs."
+    },
+    {
+      "id": "extensions",
+      "name": "User extension or scripting system",
+      "group": "Extensibility",
+      "stage": "queued",
+      "acceptance": "Executes third-party code; needs a trust, permission and lifecycle design."
+    },
+    {
+      "id": "custom_keys",
+      "name": "Editable keyboard bindings",
+      "group": "Interface",
+      "stage": "accepted",
+      "acceptance": "Needs persisted user settings and cross-platform key/modifier/focus handling."
+    },
+    {
+      "id": "custom_layout",
+      "name": "Customizable UI layout or skins",
+      "group": "Interface",
+      "stage": "accepted",
+      "acceptance": "Needs a layout/theme configuration model and accessibility/layout acceptance."
+    },
+    {
+      "id": "touch_gestures",
+      "name": "Touch or trackpad playback gestures",
+      "group": "Interface",
+      "stage": "in_progress",
+      "acceptance": "The desktop video surface maps horizontal trackpad scrolling and horizontal touch drags to bounded relative seeks, and vertical scrolling/drags to volume. The software-window UI test covers 31px/32px drag thresholds, seek direction and ±15s clamps, volume 0–100 clamps, trackpad scrolling, and disabled playback state. Physical trackpad/touchscreen validation remains before acceptance; no feature medal is claimed. A Windows development-build smoke on 2026-11-26 loaded a generated H.264 clip: a 40 px horizontal drag from 0 s moved playback to 2 s; a 40 px downward drag changed volume 100→95; injected horizontal scrolling moved 2.97→1.97 s, and vertical scrolling changed volume 95→97.5. These were software mouse/scroll injections, not physical trackpad or touchscreen tests; those remain pending."
+    },
+    {
+      "id": "system_media_controls",
+      "name": "System media-control integration",
+      "group": "Interface",
+      "stage": "in_progress",
+      "acceptance": "The shared playwire adapter connects Windows SMTC, macOS Now Playing, and Linux MPRIS. At merged PR #13 head e403070, all seven hosted checks passed, including the 90% full desktop/GPU coverage gate. Focused local Windows verification passed all 8 system-media tests and the full 31-test player-ui suite; strict UI Clippy passed with existing legacy-lint exceptions. Local default-workspace coverage was 93.64% (3,722/3,975 lines), but excludes feature-gated desktop/GPU code and is not a substitute for the hosted combined gate. PR #38's private-D-Bus MPRIS tests covered status, metadata, capabilities, path privacy and transport routing; all seven exact-head checks passed. PR #56's hosted Windows SMTC integration also passed metadata readback and the full Pause/Play/Next/Previous/Seek callback loop. PR #43's transient-retry follow-up is now merged at 2ea1b68 after all exact-current-main checks passed, including Code, Desktop UI across Windows/macOS/Linux, native helper, controls, compositor, packaging and CodSpeed. Manual user-visible media-session recovery after service restart on Windows, macOS and Linux remains pending; keep this feature in progress and claim no medal."
+    },
+    {
+      "id": "compact_music_view",
+      "name": "Compact dedicated music view",
+      "group": "Interface",
+      "stage": "accepted",
+      "acceptance": "Needs a separate compact layout, resize/focus restoration and audio/video behavior tests."
+    },
+    {
+      "id": "music_artwork",
+      "name": "Music playback artwork view",
+      "group": "Library",
+      "stage": "accepted",
+      "acceptance": "Accepted at 8e1abde4e2785bb62495774ce6abac2c1ece57df: public desktop callbacks on all platforms, native metadata/protocol tests, live provider/decoder proof where applicable and actual compositor pixel proof. See acceptance.json for exact scope and jobs."
+    },
+    {
+      "id": "library_metadata",
+      "name": "Automatic movie and TV library metadata",
+      "group": "Library",
+      "stage": "queued",
+      "acceptance": "Needs a metadata provider, API credentials, cache/privacy policy and library indexing."
+    },
+    {
+      "id": "smb_browse",
+      "name": "Browse SMB network media",
+      "group": "Network",
+      "stage": "queued",
+      "acceptance": "Direct URL playback does not implement share browsing or credential storage."
+    },
+    {
+      "id": "cloud_storage",
+      "name": "Direct cloud-storage playback",
+      "group": "Network",
+      "stage": "queued",
+      "acceptance": "Needs OAuth/provider APIs and protected credential storage."
+    },
+    {
+      "id": "offline_downloads",
+      "name": "Download server media for offline viewing",
+      "group": "Library",
+      "stage": "queued",
+      "acceptance": "Needs authenticated server clients, storage quotas and cancellation/integrity handling."
+    },
+    {
+      "id": "watch_sync",
+      "name": "Cross-device playback progress sync",
+      "group": "Library",
+      "stage": "queued",
+      "acceptance": "Needs an authenticated sync service, conflict resolution and privacy controls."
+    },
+    {
+      "id": "live_tv",
+      "name": "Live TV and guide frontend",
+      "group": "Television",
+      "stage": "queued",
+      "acceptance": "Needs tuner/PVR provider integration and channel/guide fixtures."
+    },
+    {
+      "id": "pvr_record",
+      "name": "Schedule TV recordings from the player",
+      "group": "Television",
+      "stage": "queued",
+      "acceptance": "Needs scheduling, backend ownership and safe recording-file lifecycle."
+    },
+    {
+      "id": "http_remote",
+      "name": "HTTP remote-control interface",
+      "group": "Control",
+      "stage": "queued",
+      "acceptance": "Needs authentication, network binding and an explicit command-authorization policy."
+    },
+    {
+      "id": "json_ipc",
+      "name": "Documented JSON IPC control",
+      "group": "Control",
+      "stage": "queued",
+      "acceptance": "Needs a documented authenticated/permissioned local control endpoint; exposing arbitrary mpv commands is not a safe default."
+    },
+    {
+      "id": "hd_audio_passthrough",
+      "name": "HD audio bitstream passthrough",
+      "group": "Audio",
+      "stage": "in_progress",
+      "acceptance": "Draft PR #27 at exact head 675250e implements a session-only desktop control for AC3, EAC3, DTS, DTS-HD, and TrueHD with exclusive output, and can disable passthrough. RED/GREEN tests ensure the UI is confirmed only when both engine commands are queued and that a partial enqueue failure attempts to restore the previously confirmed options; requests with no commands do not change the UI. Local Windows verification: player-ui tests 48/48, default-feature workspace coverage 90.14%, rustfmt and diff checks passed. All seven exact-head hosted checks passed on 675250e. CodSpeed predicts 12.1% aggregate degradation, but 25 significant comparisons used different hardware; five optimized-out and three system-call-dominated cases are excluded, so the comparison is inconclusive. Physical bitstream identification on a compatible receiver/route and audible output for each claimed format remain required, as does decoded playback after disabling passthrough. Do not close this gap or claim a medal."
+    },
+    {
+      "id": "video_360",
+      "name": "360-degree panoramic video",
+      "group": "Picture",
+      "stage": "queued",
+      "acceptance": "Needs projection controls and visual/presentation fixtures."
+    },
+    {
+      "id": "stereo_3d",
+      "name": "Stereoscopic 3D video",
+      "group": "Picture",
+      "stage": "in_progress",
+      "acceptance": "Draft PR #32 at a25b7cb adds opt-in stereoscopic source/output modes with a labeled FFmpeg stereo3d filter. A red/green follow-up routes Stereo 3D through a dedicated VideoControl path instead of generic PlaybackControl dispatch. Tests first failed because that route did not exist; a second regression caught invalid direct enum values panicking, now safely ignored. The full desktop player-ui suite passed locally (50 tests), and formatting/whitespace checks passed. Current CodSpeed run 45517807720 reports no measured change across 279 benchmarks; five optimized-out and two syscall-dominated cases are excluded. Windows packaging passed; Code, Desktop UI, Native controls, native helper, and compositor are queued. Physical stereoscopic display acceptance remains pending; do not close this gap or claim a medal."
+    },
+    {
+      "id": "video_capture",
+      "name": "Capture playing video to a clip",
+      "group": "Capture",
+      "stage": "queued",
+      "acceptance": "Needs an explicit destination/overwrite policy and recording lifecycle."
+    },
+    {
+      "id": "screen_record",
+      "name": "Desktop screen recording",
+      "group": "Capture",
+      "stage": "queued",
+      "acceptance": "Needs OS capture permissions and capture-source selection."
+    },
+    {
+      "id": "video_trim",
+      "name": "Trim and rearrange video clips",
+      "group": "Editing",
+      "stage": "queued",
+      "acceptance": "Needs an editing/export pipeline with synchronization and output integrity tests."
+    },
+    {
+      "id": "audio_transcode",
+      "name": "Audio conversion or transcoding",
+      "group": "Editing",
+      "stage": "in_progress",
+      "acceptance": "PR #35 is merged at fcb53ac with local-file WAV PCM16 and FLAC export through libmpv, source/extension validation, temporary output and no-clobber publish. All 19 applicable exact-current-main hosted checks passed, including native export acceptance on Windows, macOS and Linux; CodSpeed reported 279 unchanged benchmarks, with five optimized-out and three syscall-dominated cases excluded. Independent packaged-output inspection and real-session cancel/overwrite acceptance remain pending. No medal is claimed."
+    },
+    {
+      "id": "cd_rip",
+      "name": "Audio CD ripping",
+      "group": "Optical media",
+      "stage": "queued",
+      "acceptance": "Needs drive discovery, extraction/error handling and physical media."
+    },
+    {
+      "id": "cd_burn",
+      "name": "Audio or data CD burning",
+      "group": "Optical media",
+      "stage": "queued",
+      "acceptance": "Needs writing APIs and physical media; destructive recording is not a zero-risk change."
+    },
+    {
+      "id": "tag_edit",
+      "name": "Edit media tags",
+      "group": "Library",
+      "stage": "queued",
+      "acceptance": "Writes source media; requires explicit save semantics and format-specific integrity tests."
+    },
+    {
+      "id": "radio_directory",
+      "name": "Built-in internet-radio directory",
+      "group": "Network",
+      "stage": "accepted",
+      "acceptance": "Accepted at 8e1abde4e2785bb62495774ce6abac2c1ece57df: public desktop callbacks on all platforms, native metadata/protocol tests, live provider/decoder proof where applicable and actual compositor pixel proof. See acceptance.json for exact scope and jobs."
+    },
+    {
+      "id": "icc_profiles",
+      "name": "ICC display color management",
+      "group": "Picture",
+      "stage": "accepted",
+      "acceptance": "Manual session RGB display-profile selection/reset accepted at c82436888a6f61c356a1125161ed7bd4df46f1f3: malformed-file bounds tests, native/public desktop controls on all platforms and twelve actual composited transform/reset trials. RGB 128→55→128 agrees with an independent Little CMS reference. Automatic per-monitor discovery/switching and physical calibration are outside this implemented control and are not claimed."
+    },
+    {
+      "id": "user_shaders",
+      "name": "User GPU shader pipeline",
+      "group": "Picture",
+      "stage": "accepted",
+      "acceptance": "Accepted at 8e1abde4e2785bb62495774ce6abac2c1ece57df: public desktop callbacks on all platforms, native metadata/protocol tests, live provider/decoder proof where applicable and actual compositor pixel proof. See acceptance.json for exact scope and jobs."
+    },
+    {
+      "id": "upnp_browse",
+      "name": "Browse UPnP / DLNA media servers",
+      "group": "Network",
+      "stage": "in_progress",
+      "acceptance": "PR #59 is merged at 29046e2. It adds bounded SSDP discovery, local ContentDirectory SOAP browsing, XML/DIDL validation, same-origin playable resource filtering and the desktop browse/play panel. All 19 applicable exact-head checks passed; local service/UI tests, formatting and the 90% workspace coverage gate passed at 91.09% lines. Validate discovery, browsing, playable URLs and playback against an owner-controlled UPnP/DLNA server and record physical desktop results before acceptance. No medal is claimed."
+    },
+    {
+      "id": "upnp_server",
+      "name": "Share a library as a UPnP server",
+      "group": "Network",
+      "stage": "queued",
+      "acceptance": "Introduces an inbound network service; needs permissions, discovery and access controls."
+    },
+    {
+      "id": "controller_navigation",
+      "name": "Game controller UI navigation",
+      "group": "Interface",
+      "stage": "in_progress",
+      "acceptance": "The desktop polls standardized gilrs gamepad events and maps D-pad left/up and right/down to backward/forward focus traversal, South to activate, East/Select to back, Start to play/pause, and the left/right shoulders to previous/next. Connection and disconnection events are surfaced in the player status. A desktop UI test feeds normalized D-pad-down and South events through the shared dispatcher used by the 16 ms poller and observes the focused Open and Playlist actions. A regression test confirms unsupported driver events do not delay later controller events in the same poll. Automated mapping tests and hosted platform checks pass; physical-controller hot-plug and focus-order acceptance remain pending, so no feature medal is claimed."
+    },
+    {
+      "id": "webdav_browse",
+      "name": "Browse WebDAV media shares",
+      "group": "Network",
+      "stage": "in_progress",
+      "acceptance": "Implementation is in draft PR #40 at exact head 5c49bb8. The desktop browser uses bounded PROPFIND responses and rejects cross-origin, nested, parent, credential-bearing, and encoded-separator paths. Optional credentials remain ephemeral; they are sent only over HTTPS or loopback using bounded stdin configuration, and the password field clears when the panel closes. Service tests, 29 desktop tests, formatting, strict workspace Clippy, and the 90.58% workspace coverage gate passed locally. All seven exact-head hosted workflows passed: Code checks, Windows packaging, compositor, Desktop UI, CodSpeed, Native playback controls, and native helper. Real WebDAV server interaction remains pending; no medal is claimed."
+    },
+    {
+      "id": "nfs_browse",
+      "name": "Browse NFS media shares",
+      "group": "Network",
+      "stage": "queued",
+      "acceptance": "Needs network-share discovery/mount integration and platform permission handling."
+    },
+    {
+      "id": "trakt_sync",
+      "name": "Trakt watched-history scrobbling",
+      "group": "Library",
+      "stage": "queued",
+      "acceptance": "Needs user authentication, sync conflict handling and rate limits."
+    },
+    {
+      "id": "plex_server_client",
+      "name": "Native Plex server library integration",
+      "group": "Library",
+      "stage": "queued",
+      "acceptance": "Needs authenticated library/session integration, not direct URL playback."
+    },
+    {
+      "id": "emby_server_client",
+      "name": "Native Emby server library integration",
+      "group": "Library",
+      "stage": "queued",
+      "acceptance": "Needs authenticated library/session integration, not direct URL playback."
+    },
+    {
+      "id": "jellyfin_server_client",
+      "name": "Native Jellyfin server library integration",
+      "group": "Library",
+      "stage": "queued",
+      "acceptance": "Needs authenticated library/session integration, not direct URL playback."
+    },
+    {
+      "id": "skip_intro",
+      "name": "Skip detected episode intros",
+      "group": "Playback",
+      "stage": "in_progress",
+      "acceptance": "PR #29 implements chapter/provider-based Skip Intro and PR #44 cancels stale IntroDB requests. PR #47 head 4fc3bdf adds red/green regressions for the exact marker-end boundary and visible desktop menu state: after IntroDB returns a marker, advancing the refreshed playback snapshot to its end hides Skip intro. The focused test failed before the end-exclusive fix and passes after it; full local Windows player-ui desktop tests pass 53/53. Workspace coverage passes at 93.02% (3,902/4,195 lines); formatting and diff checks pass. Six exact-head workflows were manually dispatched against 4fc3bdf and all passed: Code checks, Desktop UI on Windows/Linux/macOS, CodSpeed, Video compositor, Native playback controls, and Native helper on Windows/Linux/macOS. Windows release packaging was not run on this exact head because it requires a release tag; packaging passed on earlier head 566b470. The ignored live-provider test received one valid public API response for its requested episode on 2026-11-28. Real-episode playback and end-user seek behavior remain pending; keep in_progress and claim no medal.\r\n\r\nOn PR #47 head `d42f14a`, a red/green UI callback regression confirms Skip intro dispatches an absolute seek to the returned marker end. The full desktop suite passed 53/53 and workspace coverage passed at 90.02%. Hosted exact-head workflows have passed some jobs and remain queued or in progress for others. The earlier one-request public IntroDB provider result remains limited evidence; real-episode playback and user-visible seek behavior remain pending. No medal is claimed. Local Windows verification on a clean snapshot of PR #47 head 4fc3bdf used a generated 10-second H.264/AAC Matroska with embedded `Previously On` (0 s) and `Episode` (3 s) chapters. The real libmpv chapter-snapshot test passed 1/1. This verifies native chapter metadata; actual user-visible playback and skip interaction remain pending, so no medal is claimed."
+    },
+    {
+      "id": "audio_visualization",
+      "name": "Music visualization display",
+      "group": "Audio",
+      "stage": "in_progress",
+      "acceptance": "The audio visualization pipeline has desktop rendering and clears or refreshes the waveform filter when playback source/track state changes. Deterministic refresh budget: position-only snapshots reissue zero visualization-filter commands; media-path or track-list changes trigger a refresh. A red/green desktop regression covers the budget. Local Windows worktree snapshot b4bd517 passed the player-ui suite (57/57), workspace line coverage (90.46%), rustfmt and diff checks; this was not the exact current PR head. On PR #42 head c73dee1, Native playback controls, Native helper, Video compositor and Windows packaging passed; Code and Desktop UI passed on Windows/Linux with their macOS jobs queued. CodSpeed workflow succeeded but reported a predicted 18.5% degradation across the branch, with 56 significant comparisons on different hardware; treat performance comparison as inconclusive. Physical visual/audible acceptance and same-hardware resource/frame-pacing measurement remain required before acceptance; no medal is claimed.\r\n\r\nDraft PR #55 exact-head verification on `78e7c0e`: a red/green desktop regression confirms subtitle selection does not rebuild the visualization filter; media path, selected audio-track ID, and video-track selection are the refresh inputs. The full desktop player-ui suite passed 59 tests and workspace line coverage passed at 90.46%. All seven hosted workflows passed, including macOS Desktop UI and native helper. CodSpeed completed successfully, but this run does not establish a measured performance delta (279 benchmarks were untouched; five optimized-out and three syscall-dominated cases were excluded). Physical visual/audible acceptance and same-hardware resource/frame-pacing measurement remain pending; keep the feature in progress and claim no medal."
+    }
+  ],
+  "baseline_gap_count": 49,
+  "accepted_count": 9,
+  "remaining_count": 40,
+  "implementation_commit": "f957f4da08af3a4a1171f3ac5f5475068ba6d887",
+  "acceptance_jobs": {
+    "linux": "https://github.com/marksmayo/foxide/actions/runs/43972156451/job/133666803073",
+    "macos": "https://github.com/marksmayo/foxide/actions/runs/43972156451/job/133666803258",
+    "windows": "https://github.com/marksmayo/foxide/actions/runs/43972156451/job/133666802683"
+  }
+}

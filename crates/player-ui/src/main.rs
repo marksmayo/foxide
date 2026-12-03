@@ -333,6 +333,10 @@ fn dispatch(
         _ => None,
     };
     let queue_changed = matches!(action, Action::Open(_));
+    let passthrough_request = match &action {
+        Action::SetAudioPassthrough(enabled) => Some(*enabled),
+        _ => None,
+    };
     let mut state = state.borrow_mut();
     let effects = state.dispatch(action);
     if let Some(disc_playback) = disc_playback {
@@ -347,6 +351,7 @@ fn dispatch(
     ui.set_queue_visible(state.playlist_visible);
     ui.set_fullscreen_mode(state.fullscreen);
     ui.set_loaded(state.loaded);
+    ui.set_audio_passthrough(state.audio_passthrough);
     ui.set_cast_available(
         state.loaded
             && state
@@ -354,6 +359,30 @@ fn dispatch(
                 .get(state.selected)
                 .is_some_and(|path| path.is_file() && supported_cast_extension(path)),
     );
+    if passthrough_request.is_some() {
+        let Some(requested_commands) = audio_passthrough_commands_from_effects(&effects) else {
+            return;
+        };
+
+        let previous = state.audio_passthrough;
+        let rollback_effects = state.dispatch(Action::SetAudioPassthrough(previous));
+        let Some(rollback_commands) = audio_passthrough_commands_from_effects(&rollback_effects)
+        else {
+            return;
+        };
+        let result = match engine {
+            Some(engine) => {
+                execute_commands_with_rollback(&requested_commands, &rollback_commands, |args| {
+                    engine.command(args)
+                })
+            }
+            None => Err("Playback engine unavailable — see setup instructions".into()),
+        };
+        if let Err(error) = result {
+            ui.set_status(error.into());
+        }
+        return;
+    }
     for effect in effects {
         let args: Vec<String> = match effect {
             Effect::Engine(command) => command,
@@ -402,7 +431,9 @@ fn dispatch(
                     ui.set_status(error.into());
                 }
             }
-            None => ui.set_status("Playback engine unavailable — see setup instructions".into()),
+            None => {
+                ui.set_status("Playback engine unavailable — see setup instructions".into());
+            }
         }
     }
 }
@@ -426,6 +457,48 @@ fn dispatch_video_control(
             None => ui.set_status("Playback engine unavailable — see setup instructions".into()),
         }
     }
+}
+fn audio_passthrough_commands_from_effects(effects: &[Effect]) -> Option<Vec<Vec<String>>> {
+    let commands = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Engine(command) => Some(command.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    (commands.len() == 2).then_some(commands)
+}
+
+fn execute_commands_with_rollback(
+    requested: &[Vec<String>],
+    rollback: &[Vec<String>],
+    mut execute: impl FnMut(Vec<String>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut accepted = 0;
+    for command in requested {
+        if let Err(error) = execute(command.clone()) {
+            if accepted == 0 {
+                return Err(error);
+            }
+
+            let mut rollback_error = None;
+            for command in rollback {
+                if let Err(error) = execute(command.clone())
+                    && rollback_error.is_none()
+                {
+                    rollback_error = Some(error);
+                }
+            }
+            return match rollback_error {
+                Some(rollback_error) => Err(format!(
+                    "{error}; failed to restore the previous audio passthrough settings: {rollback_error}"
+                )),
+                None => Err(error),
+            };
+        }
+        accepted += 1;
+    }
+    Ok(())
 }
 
 fn open_dialog(weak: slint::Weak<PlayerWindow>, subtitle: bool) {
@@ -459,6 +532,19 @@ fn open_dialog(weak: slint::Weak<PlayerWindow>, subtitle: bool) {
             });
         }
     });
+}
+
+fn sync_audio_passthrough_from_snapshot(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    snapshot: &Snapshot,
+) {
+    let changed = state
+        .borrow_mut()
+        .sync_audio_passthrough(&snapshot.audio_spdif, &snapshot.audio_exclusive);
+    if changed {
+        ui.set_audio_passthrough(state.borrow().audio_passthrough);
+    }
 }
 
 fn open_disc_dialog(weak: slint::Weak<PlayerWindow>, kind: DiscKind) {
@@ -525,6 +611,7 @@ fn refresh_inner(
     intro_lookup_cancel: Option<&RefCell<Option<Arc<AtomicBool>>>>,
     previous: &mut Snapshot,
 ) {
+    sync_audio_passthrough_from_snapshot(ui, state, snapshot);
     if snapshot == previous {
         return;
     }
@@ -1809,6 +1896,9 @@ fn install_controls_with_services(
                 return;
             }
             "volume" => Action::Volume(value as f64),
+            "audio-passthrough" if value == 0.0 || value == 1.0 => {
+                Action::SetAudioPassthrough(value == 1.0)
+            }
             "select" if value >= 0.0 => Action::Select(value as usize),
             "audio-track" if value > 0.0 => Action::AudioTrack(value as u32),
             "subtitle-track" if value >= 0.0 => Action::SubtitleTrack(value as u32),
