@@ -1,5 +1,5 @@
 #![cfg(feature = "desktop")]
-use crate::{Effect, PlaybackControl, UiState};
+use crate::{Action, Effect, PlaybackControl, UiState, VideoControl};
 use serde_json::json;
 use std::{
     fs,
@@ -84,6 +84,39 @@ fn desktop_menu_commands_are_accepted_by_the_native_media_engine() {
         "property": "playlist-count",
         "expected": 1
     }));
+    for (name, value) in [
+        ("panorama-360", 1.0),
+        ("panorama-yaw", -12.0),
+        ("panorama-pitch", 8.0),
+        ("panorama-360", 0.0),
+    ] {
+        let effects =
+            state.dispatch_video_control(VideoControl::from_ui_action(name, value).unwrap());
+        let [Effect::Engine(command)] = effects.as_slice() else {
+            panic!("Panorama control did not reach engine: {name}");
+        };
+        requests.push(json!({
+            "name": name,
+            "command": command,
+            "property": "",
+            "expected": null
+        }));
+    }
+    let mut passthrough_state = UiState::default();
+    passthrough_state.confirm_loaded(10.0);
+    for enabled in [true, false] {
+        for effect in passthrough_state.dispatch(Action::SetAudioPassthrough(enabled)) {
+            let Effect::Engine(command) = effect else {
+                panic!("Audio passthrough did not produce a native command");
+            };
+            requests.push(json!({
+                "name": if enabled { "enable-hd-audio-passthrough" } else { "disable-hd-audio-passthrough" },
+                "command": command,
+                "property": "",
+                "expected": null
+            }));
+        }
+    }
     let requests_path = probe.directory.join("requests.json");
     let output_path = probe.directory.join("result.json");
     fs::write(&requests_path, serde_json::to_vec(&requests).unwrap()).unwrap();

@@ -3,7 +3,10 @@
 use player_core::Command;
 mod state;
 pub mod system_media_controls;
-pub use state::{Action, DiscKind, DiscNavigationAction, Effect, PlaybackControl, UiState};
+pub use player_render::audio_visualization_filter;
+pub use state::{
+    Action, DiscKind, DiscNavigationAction, Effect, PlaybackControl, UiState, VideoControl,
+};
 
 /// Initial mpv-compatible shortcut subset. Modifiers and text editing are handled by the UI.
 #[inline]

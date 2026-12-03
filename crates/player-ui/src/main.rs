@@ -8,7 +8,9 @@ use clap::Parser;
 use player_cast::{CastController, CastEvent, CastOptions, CertificatePin};
 use player_render::{AudioExportFormat, Engine, Snapshot};
 use player_settings::Preferences;
-use player_ui::{Action, DiscKind, DiscNavigationAction, Effect, UiState};
+use player_ui::{
+    Action, DiscKind, DiscNavigationAction, Effect, PlaybackControl, UiState, VideoControl,
+};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{
     cell::{Cell, RefCell},
@@ -274,6 +276,29 @@ fn update_queue(ui: &PlayerWindow, state: &UiState) {
     ui.set_queue(ModelRc::new(VecModel::from(rows)));
 }
 
+fn dispatch_action(state: &mut UiState, action: Action) -> Vec<Effect> {
+    let clear_visualization = state.audio_visualization
+        && match &action {
+            Action::Open(files) if !files.is_empty() => true,
+            Action::Stop => true,
+            Action::Next => state
+                .selected
+                .checked_add(1)
+                .is_some_and(|next| next < state.playlist.len()),
+            Action::Previous => state.selected > 0,
+            Action::Select(index) => *index < state.playlist.len(),
+            _ => false,
+        };
+    let mut effects = state.dispatch(action);
+    if clear_visualization {
+        effects.insert(
+            0,
+            Effect::Engine(vec!["set".into(), "lavfi-complex".into(), String::new()]),
+        );
+    }
+    effects
+}
+
 fn send_disc_commands(ui: &PlayerWindow, engine: &Option<Rc<Engine>>, effects: Vec<Effect>) {
     for effect in effects {
         let Effect::Engine(args) = effect else {
@@ -322,6 +347,28 @@ fn dispatch_disc_navigation(
     send_disc_commands(ui, engine, effects);
 }
 
+fn dispatch_playback_control(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+    control: PlaybackControl,
+) {
+    for effect in state.borrow().dispatch_playback_control(control) {
+        let Effect::Engine(args) = effect else {
+            debug_assert!(false, "playback controls must produce engine commands only");
+            continue;
+        };
+        match engine {
+            Some(engine) => {
+                if let Err(error) = engine.command(args) {
+                    ui.set_status(error.into());
+                }
+            }
+            None => ui.set_status("Playback engine unavailable — see setup instructions".into()),
+        }
+    }
+}
+
 fn dispatch(
     ui: &PlayerWindow,
     state: &Rc<RefCell<UiState>>,
@@ -329,12 +376,23 @@ fn dispatch(
     action: Action,
 ) {
     let disc_playback = match &action {
-        Action::Open(_) | Action::Select(_) | Action::Stop => Some(false),
+        Action::Open(files) if !files.is_empty() => Some(false),
+        Action::Select(_) | Action::Stop => Some(false),
         _ => None,
     };
-    let queue_changed = matches!(action, Action::Open(_));
+    let queue_changed = matches!(&action, Action::Open(files) if !files.is_empty());
+    let passthrough_request = match &action {
+        Action::SetAudioPassthrough(enabled) => Some(*enabled),
+        _ => None,
+    };
     let mut state = state.borrow_mut();
-    let effects = state.dispatch(action);
+    let effects = dispatch_action(&mut state, action);
+    if effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Load(_) | Effect::Stop))
+    {
+        state.reset_video_control_state();
+    }
     if let Some(disc_playback) = disc_playback {
         ui.set_disc_playback(disc_playback);
     }
@@ -347,6 +405,8 @@ fn dispatch(
     ui.set_queue_visible(state.playlist_visible);
     ui.set_fullscreen_mode(state.fullscreen);
     ui.set_loaded(state.loaded);
+    ui.set_audio_visualization(state.audio_visualization);
+    ui.set_audio_passthrough(state.audio_passthrough);
     ui.set_cast_available(
         state.loaded
             && state
@@ -354,6 +414,30 @@ fn dispatch(
                 .get(state.selected)
                 .is_some_and(|path| path.is_file() && supported_cast_extension(path)),
     );
+    if passthrough_request.is_some() {
+        let Some(requested_commands) = audio_passthrough_commands_from_effects(&effects) else {
+            return;
+        };
+
+        let previous = state.audio_passthrough;
+        let rollback_effects = state.dispatch(Action::SetAudioPassthrough(previous));
+        let Some(rollback_commands) = audio_passthrough_commands_from_effects(&rollback_effects)
+        else {
+            return;
+        };
+        let result = match engine {
+            Some(engine) => {
+                execute_commands_with_rollback(&requested_commands, &rollback_commands, |args| {
+                    engine.command(args)
+                })
+            }
+            None => Err("Playback engine unavailable — see setup instructions".into()),
+        };
+        if let Err(error) = result {
+            ui.set_status(error.into());
+        }
+        return;
+    }
     for effect in effects {
         if let Effect::LoadPlaylist(paths) = &effect {
             match engine {
@@ -419,9 +503,72 @@ fn dispatch(
                     ui.set_status(error.into());
                 }
             }
+            None => {
+                ui.set_status("Playback engine unavailable — see setup instructions".into());
+            }
+        }
+    }
+}
+
+fn dispatch_video_control(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+    control: VideoControl,
+) {
+    for effect in state.borrow_mut().dispatch_video_control(control) {
+        let Effect::Engine(args) = effect else {
+            continue;
+        };
+        match engine {
+            Some(engine) => {
+                if let Err(error) = engine.command(args) {
+                    ui.set_status(error.into());
+                }
+            }
             None => ui.set_status("Playback engine unavailable — see setup instructions".into()),
         }
     }
+}
+fn audio_passthrough_commands_from_effects(effects: &[Effect]) -> Option<Vec<Vec<String>>> {
+    let commands = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Engine(command) => Some(command.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    (commands.len() == 2).then_some(commands)
+}
+
+fn execute_commands_with_rollback(
+    requested: &[Vec<String>],
+    rollback: &[Vec<String>],
+    mut execute: impl FnMut(Vec<String>) -> Result<(), String>,
+) -> Result<(), String> {
+    for (accepted, command) in requested.iter().enumerate() {
+        if let Err(error) = execute(command.clone()) {
+            if accepted == 0 {
+                return Err(error);
+            }
+
+            let mut rollback_error = None;
+            for command in rollback {
+                if let Err(error) = execute(command.clone())
+                    && rollback_error.is_none()
+                {
+                    rollback_error = Some(error);
+                }
+            }
+            return match rollback_error {
+                Some(rollback_error) => Err(format!(
+                    "{error}; failed to restore the previous audio passthrough settings: {rollback_error}"
+                )),
+                None => Err(error),
+            };
+        }
+    }
+    Ok(())
 }
 
 fn open_dialog(weak: slint::Weak<PlayerWindow>, subtitle: bool) {
@@ -455,6 +602,19 @@ fn open_dialog(weak: slint::Weak<PlayerWindow>, subtitle: bool) {
             });
         }
     });
+}
+
+fn sync_audio_passthrough_from_snapshot(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    snapshot: &Snapshot,
+) {
+    let changed = state
+        .borrow_mut()
+        .sync_audio_passthrough(&snapshot.audio_spdif, &snapshot.audio_exclusive);
+    if changed {
+        ui.set_audio_passthrough(state.borrow().audio_passthrough);
+    }
 }
 
 fn open_disc_dialog(weak: slint::Weak<PlayerWindow>, kind: DiscKind) {
@@ -521,6 +681,7 @@ fn refresh_inner(
     intro_lookup_cancel: Option<&RefCell<Option<Arc<AtomicBool>>>>,
     previous: &mut Snapshot,
 ) {
+    sync_audio_passthrough_from_snapshot(ui, state, snapshot);
     if snapshot == previous {
         return;
     }
@@ -671,6 +832,66 @@ fn refresh_inner(
         ui.set_diagnostics(format!("Video renderer: shared OpenGL texture\r\nRequested decoder: auto-safe\r\nActive decoder: {}\r\n\r\nHardware decoding does not by itself certify zero-copy.\r\nNative GPU/power acceptance remains platform-specific.\r\n\r\n{}", if snapshot.hwdec.is_empty() { "not active" } else { &snapshot.hwdec }, snapshot.error).into());
     }
     *previous = snapshot.clone();
+}
+
+fn refresh_audio_visualization(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Engine,
+    snapshot: &Snapshot,
+) {
+    if !state.borrow().audio_visualization || !snapshot.loaded {
+        return;
+    }
+    let video_selected = snapshot
+        .tracks
+        .iter()
+        .any(|track| track.kind == "video" && track.selected);
+    let audio_track_id = snapshot
+        .tracks
+        .iter()
+        .find(|track| track.kind == "audio" && track.selected)
+        .map(|track| track.id)
+        .filter(|id| *id > 0);
+    if video_selected || audio_track_id.is_none() {
+        let effects = state.borrow_mut().dispatch(Action::SetAudioVisualization {
+            enabled: false,
+            audio_track_id: 0,
+        });
+        for effect in effects {
+            if let Effect::Engine(command) = effect
+                && let Err(error) = engine.command(command)
+            {
+                ui.set_status(error.into());
+            }
+        }
+        ui.set_audio_visualization(false);
+        return;
+    }
+    let filter = player_ui::audio_visualization_filter(audio_track_id.unwrap());
+    if let Err(error) = engine.command(vec!["set".into(), "lavfi-complex".into(), filter]) {
+        ui.set_status(error.into());
+    }
+}
+
+fn audio_visualization_source_changed(previous: &Snapshot, current: &Snapshot) -> bool {
+    fn selected_audio_track_id(snapshot: &Snapshot) -> Option<u32> {
+        snapshot
+            .tracks
+            .iter()
+            .find(|track| track.kind == "audio" && track.selected)
+            .map(|track| track.id)
+            .filter(|id| *id > 0)
+    }
+
+    let video_track_selected = current
+        .tracks
+        .iter()
+        .any(|track| track.kind == "video" && track.selected);
+
+    previous.path != current.path
+        || selected_audio_track_id(previous) != selected_audio_track_id(current)
+        || video_track_selected
 }
 
 fn default_preferences_path() -> Option<PathBuf> {
@@ -1421,6 +1642,15 @@ type IntroLookupService = Arc<
 >;
 type IntroSnapshotService = Rc<dyn Fn() -> Option<Snapshot>>;
 type IntroActionDispatchService = Rc<dyn Fn(Action)>;
+
+struct ControlServices {
+    intro_lookup_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>>,
+    intro_lookup: IntroLookupService,
+    intro_snapshot: IntroSnapshotService,
+    intro_action_dispatch: IntroActionDispatchService,
+    audio_export: AudioExportServices,
+}
+
 fn audio_export_format_for_action(action: &str) -> Option<AudioExportFormat> {
     match action {
         "export-audio-wav" => Some(AudioExportFormat::WavPcm16),
@@ -1590,11 +1820,13 @@ fn install_controls_with_intro_snapshot_and_dispatch(
         ui,
         state,
         engine,
-        intro_lookup_cancel,
-        intro_lookup,
-        intro_snapshot,
-        intro_action_dispatch,
-        system_audio_export_services(),
+        ControlServices {
+            intro_lookup_cancel,
+            intro_lookup,
+            intro_snapshot,
+            intro_action_dispatch,
+            audio_export: system_audio_export_services(),
+        },
     )
 }
 
@@ -1602,12 +1834,15 @@ fn install_controls_with_services(
     ui: &PlayerWindow,
     state: &Rc<RefCell<UiState>>,
     engine: &Option<Rc<Engine>>,
-    intro_lookup_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>>,
-    intro_lookup: IntroLookupService,
-    intro_snapshot: IntroSnapshotService,
-    intro_action_dispatch: IntroActionDispatchService,
-    audio_export_services: AudioExportServices,
+    services: ControlServices,
 ) -> Rc<RefCell<Option<PlayerWindow>>> {
+    let ControlServices {
+        intro_lookup_cancel,
+        intro_lookup,
+        intro_snapshot,
+        intro_action_dispatch,
+        audio_export: audio_export_services,
+    } = services;
     let pip_mode = Rc::new(RefCell::new(picture_in_picture::PictureInPictureMode::Main));
     let pip_window = Rc::new(RefCell::new(None));
     let export_active = Arc::new(AtomicBool::new(false));
@@ -1646,6 +1881,10 @@ fn install_controls_with_services(
     );
     ui.on_action(move |name, value| {
         let Some(ui) = weak.upgrade() else { return };
+        if let Some(control) = VideoControl::from_ui_action(name.as_str(), value as f64) {
+            dispatch_video_control(&ui, &controller, &playback, control);
+            return;
+        }
         if let Some(format) = audio_export_format_for_action(name.as_str()) {
             begin_audio_export(
                 &ui,
@@ -1667,6 +1906,12 @@ fn install_controls_with_services(
                 ui.set_status(error.into());
             }
             return;
+        }
+        if matches!(
+            name.as_str(),
+            "open" | "next" | "previous" | "select" | "stop"
+        ) {
+            ui.set_panorama_active(false);
         }
         if matches!(name.as_str(), "frame-step" | "frame-back-step")
             && (!ui.get_loaded() || !ui.get_has_video())
@@ -1795,6 +2040,33 @@ fn install_controls_with_services(
                 return;
             }
             "volume" => Action::Volume(value as f64),
+            "audio-visualization" if value == 0.0 => Action::SetAudioVisualization {
+                enabled: false,
+                audio_track_id: 0,
+            },
+            "audio-visualization" if value == 1.0 => {
+                let audio_track_id = playback
+                    .as_ref()
+                    .and_then(|engine| engine.snapshot())
+                    .and_then(|snapshot| {
+                        snapshot
+                            .tracks
+                            .iter()
+                            .find(|track| track.kind == "audio" && track.selected)
+                            .map(|track| track.id)
+                    });
+                let Some(audio_track_id) = audio_track_id.filter(|id| *id > 0) else {
+                    ui.set_status("No selected audio track is available to visualize".into());
+                    return;
+                };
+                Action::SetAudioVisualization {
+                    enabled: true,
+                    audio_track_id,
+                }
+            }
+            "audio-passthrough" if value == 0.0 || value == 1.0 => {
+                Action::SetAudioPassthrough(value == 1.0)
+            }
             "select" if value >= 0.0 => Action::Select(value as usize),
             "audio-track" if value > 0.0 => Action::AudioTrack(value as u32),
             "subtitle-track" if value >= 0.0 => Action::SubtitleTrack(value as u32),
@@ -1820,6 +2092,7 @@ fn install_controls_with_services(
                 .iter()
                 .any(|prefix| url.starts_with(prefix))
             {
+                ui.set_panorama_active(false);
                 dispatch(
                     &ui,
                     &controller,
@@ -2071,7 +2344,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = args.preview_png {
         return preview::render(&path, &preferences);
     }
-    slint::BackendSelector::new()
+    let _angle_runtime = player_render::AngleRuntime::from_environment()?;
+    let selector = slint::BackendSelector::new();
+    let selector = if std::env::var_os("FOXIDE_ANGLE_RUNTIME").is_some() {
+        selector.require_opengl_es_with_version(3, 0)
+    } else {
+        selector
+    };
+    selector
         .backend_name("winit".into())
         .renderer_name("femtovg".into())
         .select()?;
@@ -2284,7 +2564,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_native_snapshot_ready(move || {
             if let Some(ui) = weak.upgrade() {
                 if let Some(snapshot) = status_source.snapshot() {
-                    if snapshot.path != previous.borrow().path {
+                    let media_changed = snapshot.path != previous.borrow().path;
+                    let visualization_source_changed =
+                        audio_visualization_source_changed(&previous.borrow(), &snapshot);
+                    if media_changed {
                         thumbnails.clear();
                         ui.set_thumbnail_available(false);
                     }
@@ -2296,6 +2579,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Some(&intro_lookup_for_refresh),
                         &mut previous.borrow_mut(),
                     );
+                    if visualization_source_changed {
+                        refresh_audio_visualization(
+                            &ui,
+                            &controller,
+                            status_source.as_ref(),
+                            &snapshot,
+                        );
+                    }
                     if let Some(pip) = snapshot_pip.borrow().as_ref() {
                         copy_picture_in_picture_state(&ui, pip);
                         if !ui.get_loaded() || !ui.get_has_video() {

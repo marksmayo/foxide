@@ -1,4 +1,10 @@
-use std::path::{Path, PathBuf};
+use player_render::audio_visualization_filter;
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
+
+pub const HD_AUDIO_PASSTHROUGH_CODECS: &str = "ac3,eac3,dts,dts-hd,truehd";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -14,6 +20,8 @@ pub enum Action {
     SeekAbsolute(f64),
     Volume(f64),
     AudioTrack(u32),
+    SetAudioVisualization { enabled: bool, audio_track_id: u32 },
+    SetAudioPassthrough(bool),
     SubtitleTrack(u32),
     TogglePlaylist,
     ToggleFullscreen,
@@ -30,6 +38,14 @@ pub enum PlaybackControl {
     Deband(bool),
     Equalizer(u8),
     Flip(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VideoControl {
+    Stereo3d(u8),
+    Panorama360(u8),
+    PanoramaYaw(f64),
+    PanoramaPitch(f64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -369,16 +385,24 @@ impl DiscKind {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct UiState {
     pub playlist: Arc<Vec<PathBuf>>,
     pub loaded: bool,
     pub paused: bool,
     pub muted: bool,
+    pub audio_visualization: bool,
+    pub audio_passthrough: bool,
     pub duration: f64,
     pub selected: usize,
     pub playlist_visible: bool,
     pub fullscreen: bool,
+    pub video_control: Box<VideoControlState>,
+}
+
+#[derive(Debug, Default)]
+pub struct VideoControlState {
+    panorama_angles: Option<(f32, f32)>,
 }
 
 fn empty_playlist() -> Arc<Vec<PathBuf>> {
@@ -393,11 +417,21 @@ impl Default for UiState {
             loaded: false,
             paused: false,
             muted: false,
+            audio_visualization: false,
+            audio_passthrough: false,
             duration: 0.0,
+            video_control: Box::default(),
             selected: 0,
             playlist_visible: false,
             fullscreen: false,
         }
+    }
+}
+
+impl Action {
+    /// Route only supported playback controls; video controls stay on their typed path.
+    pub fn control(name: &str, value: f64) -> Option<PlaybackControl> {
+        PlaybackControl::from_ui_action(name, value)
     }
 }
 
@@ -431,6 +465,86 @@ impl PlaybackControl {
         };
         Some(control)
     }
+}
+
+impl VideoControl {
+    pub fn from_ui_action(name: &str, value: f64) -> Option<Self> {
+        match name {
+            "stereo-3d"
+                if value.is_finite() && (0.0..=6.0).contains(&value) && value.fract() == 0.0 =>
+            {
+                Some(Self::Stereo3d(value as u8))
+            }
+            "panorama-360"
+                if value.is_finite() && (0.0..=6.0).contains(&value) && value.fract() == 0.0 =>
+            {
+                Some(Self::Panorama360(value as u8))
+            }
+            "panorama-yaw" if value.is_finite() && (-180.0..=180.0).contains(&value) => {
+                Some(Self::PanoramaYaw(value))
+            }
+            "panorama-pitch" if value.is_finite() && (-180.0..=180.0).contains(&value) => {
+                Some(Self::PanoramaPitch(value))
+            }
+            _ => None,
+        }
+    }
+
+    fn command(self) -> Option<Vec<String>> {
+        match self {
+            Self::Stereo3d(0) | Self::Panorama360(0) => Some(vec![
+                "vf".into(),
+                "remove".into(),
+                if matches!(self, Self::Stereo3d(_)) {
+                    "@foxide-stereo3d"
+                } else {
+                    "@foxide-panorama360"
+                }
+                .into(),
+            ]),
+            Self::Stereo3d(mode @ 1..=6) => {
+                let (input, output) = match mode {
+                    1 => ("sbsl", "arcd"),
+                    2 => ("sbsl", "abl"),
+                    3 => ("sbsr", "arcd"),
+                    4 => ("sbsr", "sbsl"),
+                    5 => ("abl", "arcd"),
+                    6 => ("abl", "sbsl"),
+                    _ => unreachable!(),
+                };
+                Some(vec![
+                    "vf".into(),
+                    "add".into(),
+                    format!("@foxide-stereo3d:lavfi=[stereo3d=in={input}:out={output}]"),
+                ])
+            }
+            Self::Panorama360(mode @ 1..=6) => {
+                let (yaw, pitch) = match mode {
+                    1 => (0.0, 0.0),
+                    2 => (-90.0, 0.0),
+                    3 => (90.0, 0.0),
+                    4 => (180.0, 0.0),
+                    5 => (0.0, 45.0),
+                    6 => (0.0, -45.0),
+                    _ => unreachable!(),
+                };
+                Some(panorama_filter_command(yaw, pitch))
+            }
+            Self::PanoramaYaw(_) | Self::PanoramaPitch(_) => None,
+            _ => None,
+        }
+    }
+}
+
+#[inline(never)]
+fn panorama_filter_command(yaw: f64, pitch: f64) -> Vec<String> {
+    vec![
+        "vf".into(),
+        "add".into(),
+        format!(
+            "@foxide-panorama360:lavfi=[v360=input=e:output=flat:w=1280:h=720:h_fov=90:v_fov=60:yaw={yaw}:pitch={pitch}]"
+        ),
+    ]
 }
 
 impl PlaybackControl {
@@ -491,7 +605,7 @@ impl PlaybackControl {
 
 impl UiState {
     pub fn open_disc(&mut self, kind: DiscKind, device: PathBuf) -> Vec<Effect> {
-        self.playlist = vec![device.clone()];
+        self.playlist = Arc::new(vec![device.clone()]);
         self.selected = 0;
         self.loaded = false;
         let (device_option, protocol) = match kind {
@@ -556,6 +670,13 @@ impl UiState {
         true
     }
 
+    pub fn sync_audio_passthrough(&mut self, audio_spdif: &str, audio_exclusive: &str) -> bool {
+        let enabled = audio_spdif == HD_AUDIO_PASSTHROUGH_CODECS && audio_exclusive == "yes";
+        let changed = self.audio_passthrough != enabled;
+        self.audio_passthrough = enabled;
+        changed
+    }
+
     #[inline]
     pub fn dispatch(&mut self, action: Action) -> Vec<Effect> {
         match action {
@@ -563,6 +684,7 @@ impl UiState {
                 if files.is_empty() {
                     return Vec::new();
                 }
+                self.audio_visualization = false;
                 self.playlist = Arc::new(files);
                 self.selected = 0;
                 self.loaded = false;
@@ -591,6 +713,26 @@ impl UiState {
                 vec![Effect::Volume(value)]
             }
             Action::AudioTrack(id) if self.loaded && id > 0 => vec![Effect::AudioTrack(id)],
+            Action::SetAudioVisualization {
+                enabled,
+                audio_track_id,
+            } => self.set_audio_visualization(enabled, audio_track_id),
+            Action::SetAudioPassthrough(enabled) if self.loaded => vec![
+                Effect::Engine(vec![
+                    "set".into(),
+                    "audio-spdif".into(),
+                    if enabled {
+                        HD_AUDIO_PASSTHROUGH_CODECS.into()
+                    } else {
+                        "no".into()
+                    },
+                ]),
+                Effect::Engine(vec![
+                    "set".into(),
+                    "audio-exclusive".into(),
+                    if enabled { "yes" } else { "no" }.into(),
+                ]),
+            ],
             Action::SubtitleTrack(id) if self.loaded => vec![Effect::SubtitleTrack(id)],
             Action::TogglePlaylist => {
                 self.playlist_visible = !self.playlist_visible;
@@ -603,6 +745,7 @@ impl UiState {
             Action::Stop => {
                 self.loaded = false;
                 self.paused = false;
+                self.audio_visualization = false;
                 vec![Effect::Stop]
             }
             Action::Quit => vec![Effect::Quit],
@@ -617,15 +760,103 @@ impl UiState {
         control.command().map(Effect::Engine).into_iter().collect()
     }
 
+    #[cold]
+    #[inline(never)]
+    fn set_audio_visualization(&mut self, enabled: bool, audio_track_id: u32) -> Vec<Effect> {
+        match (enabled, self.loaded, audio_track_id > 0) {
+            (true, true, true) => {
+                self.audio_visualization = true;
+                vec![Effect::Engine(vec![
+                    "set".into(),
+                    "lavfi-complex".into(),
+                    audio_visualization_filter(audio_track_id),
+                ])]
+            }
+            (false, true, _) => {
+                self.audio_visualization = false;
+                vec![Effect::Engine(vec![
+                    "set".into(),
+                    "lavfi-complex".into(),
+                    String::new(),
+                ])]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn select(&mut self, index: usize) -> Vec<Effect> {
+        self.audio_visualization = false;
         self.selected = index;
         vec![Effect::PlayPlaylistIndex(index)]
+    }
+
+    pub fn dispatch_video_control(&mut self, control: VideoControl) -> Vec<Effect> {
+        if !self.loaded {
+            return Vec::new();
+        }
+        match control {
+            VideoControl::Panorama360(_)
+            | VideoControl::PanoramaYaw(_)
+            | VideoControl::PanoramaPitch(_) => self.video_control.panorama(control),
+            _ => control.command().map(Effect::Engine).into_iter().collect(),
+        }
+    }
+
+    pub fn reset_video_control_state(&mut self) {
+        *self.video_control = VideoControlState::default();
+    }
+}
+
+impl VideoControlState {
+    #[inline(never)]
+    fn panorama(&mut self, control: VideoControl) -> Vec<Effect> {
+        match control {
+            VideoControl::Panorama360(mode) => {
+                self.panorama_angles = match mode {
+                    0 => None,
+                    1 => Some((0.0, 0.0)),
+                    2 => Some((-90.0, 0.0)),
+                    3 => Some((90.0, 0.0)),
+                    4 => Some((180.0, 0.0)),
+                    5 => Some((0.0, 45.0)),
+                    6 => Some((0.0, -45.0)),
+                    _ => return Vec::new(),
+                };
+                control.command().map(Effect::Engine).into_iter().collect()
+            }
+            VideoControl::PanoramaYaw(delta) => {
+                let Some((yaw, pitch)) = self.panorama_angles else {
+                    return Vec::new();
+                };
+                let yaw = (f64::from(yaw) + delta + 180.0).rem_euclid(360.0) - 180.0;
+                let yaw = yaw as f32;
+                self.panorama_angles = Some((yaw, pitch));
+                vec![Effect::Engine(panorama_filter_command(
+                    f64::from(yaw),
+                    f64::from(pitch),
+                ))]
+            }
+            VideoControl::PanoramaPitch(delta) => {
+                let Some((yaw, pitch)) = self.panorama_angles else {
+                    return Vec::new();
+                };
+                let pitch = (f64::from(pitch) + delta).clamp(-89.0, 89.0) as f32;
+                self.panorama_angles = Some((yaw, pitch));
+                vec![Effect::Engine(panorama_filter_command(
+                    f64::from(yaw),
+                    f64::from(pitch),
+                ))]
+            }
+            _ => Vec::new(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, DiscKind, DiscNavigationAction, Effect, UiState, udf_descriptor_crc};
+    use super::{
+        Action, DiscKind, DiscNavigationAction, Effect, UiState, VideoControl, udf_descriptor_crc,
+    };
 
     fn udf_test_descriptor(identifier: u16, location: u32) -> [u8; 2_048] {
         let mut descriptor = [0_u8; 2_048];
@@ -678,6 +909,255 @@ mod tests {
         assert_eq!(state.selected, 0);
     }
     #[test]
+    fn inactive_visualization_keeps_open_select_and_stop_actions_on_their_normal_path() {
+        let first = PathBuf::from("first.flac");
+        let second = PathBuf::from("second.flac");
+        let mut state = UiState::default();
+
+        assert_eq!(
+            state.dispatch(Action::Open(vec![first.clone(), second.clone()])),
+            vec![Effect::LoadPlaylist(Arc::new(vec![first, second.clone()]))]
+        );
+        state.confirm_loaded(60.0);
+        assert_eq!(
+            state.dispatch(Action::Select(1)),
+            vec![Effect::PlayPlaylistIndex(1)]
+        );
+        state.confirm_loaded(60.0);
+        assert_eq!(state.dispatch(Action::Stop), vec![Effect::Stop]);
+        assert!(!state.audio_visualization);
+    }
+
+    #[test]
+    fn music_visualization_splits_audio_to_output_and_rendered_waveform() {
+        let mut state = UiState::default();
+        assert!(
+            state
+                .dispatch(Action::SetAudioVisualization {
+                    enabled: true,
+                    audio_track_id: 7,
+                })
+                .is_empty()
+        );
+
+        state.confirm_loaded(12.0);
+        assert_eq!(
+            state.dispatch(Action::SetAudioVisualization {
+                enabled: true,
+                audio_track_id: 7,
+            }),
+            [Effect::Engine(vec![
+                "set".into(),
+                "lavfi-complex".into(),
+                "[aid7] asplit [foxide-viz] [ao] ; [foxide-viz] showwaves=s=960x270:mode=cline:rate=24:colors=0x87e64b [vo]".into(),
+            ])]
+        );
+        assert!(state.audio_visualization);
+        assert_eq!(
+            state.dispatch(Action::SetAudioVisualization {
+                enabled: false,
+                audio_track_id: 0,
+            }),
+            [Effect::Engine(vec![
+                "set".into(),
+                "lavfi-complex".into(),
+                "".into()
+            ])]
+        );
+        assert!(!state.audio_visualization);
+    }
+
+    #[test]
+    fn navigating_to_another_item_clears_visualization_while_engine_switches_playlist_item() {
+        let mut state = UiState {
+            playlist: vec!["first.flac".into(), "second.flac".into()].into(),
+            ..UiState::default()
+        };
+        state.confirm_loaded(12.0);
+        state.dispatch(Action::SetAudioVisualization {
+            enabled: true,
+            audio_track_id: 1,
+        });
+
+        assert_eq!(state.dispatch(Action::Next), [Effect::PlayPlaylistIndex(1)]);
+        assert!(!state.audio_visualization);
+        assert!(state.loaded);
+    }
+
+    #[test]
+    fn stopping_clears_visualization_state_without_engine_work() {
+        let mut state = UiState::default();
+        state.confirm_loaded(12.0);
+        state.dispatch(Action::SetAudioVisualization {
+            enabled: true,
+            audio_track_id: 1,
+        });
+
+        assert_eq!(state.dispatch(Action::Stop), [Effect::Stop]);
+        assert!(!state.audio_visualization);
+        assert!(!state.loaded);
+    }
+
+    #[test]
+    fn opening_a_new_queue_clears_visualization_state_without_engine_work() {
+        let mut state = UiState::default();
+        state.confirm_loaded(12.0);
+        state.dispatch(Action::SetAudioVisualization {
+            enabled: true,
+            audio_track_id: 1,
+        });
+
+        assert_eq!(
+            state.dispatch(Action::Open(vec!["replacement.flac".into()])),
+            [Effect::LoadPlaylist(Arc::new(vec![
+                "replacement.flac".into()
+            ]))]
+        );
+        assert!(!state.audio_visualization);
+        assert!(!state.loaded);
+    }
+
+    #[test]
+    fn stereo_modes_emit_owned_filters_and_off_removes_only_owned_filter() {
+        let mut state = UiState::default();
+        state.confirm_loaded(10.0);
+        for (mode, output) in [
+            (1.0, "sbsl:out=arcd"),
+            (2.0, "sbsl:out=abl"),
+            (3.0, "sbsr:out=arcd"),
+            (4.0, "sbsr:out=sbsl"),
+            (5.0, "abl:out=arcd"),
+            (6.0, "abl:out=sbsl"),
+        ] {
+            let effects = state
+                .dispatch_video_control(VideoControl::from_ui_action("stereo-3d", mode).unwrap());
+            assert!(matches!(&effects[..], [Effect::Engine(args)] if args[2].contains(output)));
+        }
+        assert_eq!(
+            state.dispatch_video_control(VideoControl::from_ui_action("stereo-3d", 0.0).unwrap()),
+            vec![Effect::Engine(vec![
+                "vf".into(),
+                "remove".into(),
+                "@foxide-stereo3d".into()
+            ])]
+        );
+    }
+
+    #[test]
+    fn panorama_presets_drag_and_off_are_bounded_and_owned() {
+        let mut state = UiState::default();
+        state.confirm_loaded(10.0);
+        for (preset, expected) in [
+            (1.0, "yaw=0:pitch=0"),
+            (2.0, "yaw=-90:pitch=0"),
+            (3.0, "yaw=90:pitch=0"),
+            (4.0, "yaw=180:pitch=0"),
+            (5.0, "yaw=0:pitch=45"),
+            (6.0, "yaw=0:pitch=-45"),
+        ] {
+            let effects = state.dispatch_video_control(
+                VideoControl::from_ui_action("panorama-360", preset).unwrap(),
+            );
+            assert!(matches!(&effects[..], [Effect::Engine(args)] if args[2].contains(expected)));
+        }
+        state.dispatch_video_control(VideoControl::from_ui_action("panorama-360", 1.0).unwrap());
+        state
+            .dispatch_video_control(VideoControl::from_ui_action("panorama-yaw", -12.125).unwrap());
+        state
+            .dispatch_video_control(VideoControl::from_ui_action("panorama-pitch", 120.0).unwrap());
+        assert_eq!(state.video_control.panorama_angles, Some((-12.125, 89.0)));
+        assert!(VideoControl::from_ui_action("panorama-yaw", 181.0).is_none());
+        assert_eq!(
+            state
+                .dispatch_video_control(VideoControl::from_ui_action("panorama-360", 0.0).unwrap()),
+            vec![Effect::Engine(vec![
+                "vf".into(),
+                "remove".into(),
+                "@foxide-panorama360".into()
+            ])]
+        );
+        assert!(
+            state
+                .dispatch_video_control(VideoControl::from_ui_action("panorama-yaw", 1.0).unwrap())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn resetting_video_control_state_clears_panorama_drag_state() {
+        let mut state = UiState::default();
+        state.confirm_loaded(10.0);
+        state.dispatch_video_control(VideoControl::from_ui_action("panorama-360", 1.0).unwrap());
+
+        state.reset_video_control_state();
+
+        assert!(
+            state
+                .dispatch_video_control(VideoControl::from_ui_action("panorama-yaw", 5.0).unwrap())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn video_controls_reject_invalid_values_and_do_nothing_without_loaded_media() {
+        for value in [-1.0, 0.5, 7.0, f64::NAN, f64::INFINITY] {
+            assert!(VideoControl::from_ui_action("stereo-3d", value).is_none());
+            assert!(VideoControl::from_ui_action("panorama-360", value).is_none());
+        }
+        let mut state = UiState::default();
+        assert!(
+            state
+                .dispatch_video_control(VideoControl::Stereo3d(1))
+                .is_empty()
+        );
+    }
+    #[test]
+    fn hd_audio_passthrough_is_explicit_and_requires_loaded_media() {
+        let mut state = UiState::default();
+        assert!(state.dispatch(Action::SetAudioPassthrough(true)).is_empty());
+        state.confirm_loaded(30.0);
+        assert_eq!(
+            state.dispatch(Action::SetAudioPassthrough(true)),
+            vec![
+                Effect::Engine(vec![
+                    "set".into(),
+                    "audio-spdif".into(),
+                    super::HD_AUDIO_PASSTHROUGH_CODECS.into()
+                ]),
+                Effect::Engine(vec!["set".into(), "audio-exclusive".into(), "yes".into()]),
+            ]
+        );
+        assert!(
+            !state.audio_passthrough,
+            "the menu reflects engine-accepted state"
+        );
+        assert!(state.sync_audio_passthrough(super::HD_AUDIO_PASSTHROUGH_CODECS, "yes"));
+        assert!(state.audio_passthrough);
+        assert_eq!(
+            state.dispatch(Action::SetAudioPassthrough(false)),
+            vec![
+                Effect::Engine(vec!["set".into(), "audio-spdif".into(), "no".into()]),
+                Effect::Engine(vec!["set".into(), "audio-exclusive".into(), "no".into()]),
+            ]
+        );
+        assert!(state.audio_passthrough);
+        assert!(state.sync_audio_passthrough("no", "no"));
+        assert!(!state.audio_passthrough);
+    }
+
+    #[test]
+    fn passthrough_menu_waits_for_both_native_settings() {
+        let mut state = UiState::default();
+        state.confirm_loaded(30.0);
+        state.dispatch(Action::SetAudioPassthrough(true));
+        assert!(!state.audio_passthrough);
+        assert!(!state.sync_audio_passthrough(super::HD_AUDIO_PASSTHROUGH_CODECS, "no"));
+        assert!(!state.audio_passthrough);
+        assert!(state.sync_audio_passthrough(super::HD_AUDIO_PASSTHROUGH_CODECS, "yes"));
+        assert!(state.audio_passthrough);
+    }
+
+    #[test]
     fn system_media_play_and_pause_wait_for_engine_confirmation() {
         let mut state = UiState::default();
         state.confirm_loaded(42.0);
@@ -714,7 +1194,7 @@ mod tests {
 
             let effects = state.open_disc(kind, device.clone());
 
-            assert_eq!(state.playlist, vec![device.clone()]);
+            assert_eq!(state.playlist.as_ref(), &vec![device.clone()]);
             assert_eq!(state.selected, 0);
             assert!(!state.loaded);
             assert_eq!(

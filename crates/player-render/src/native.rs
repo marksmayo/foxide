@@ -109,7 +109,7 @@ impl Api {
         thumbnail: bool,
         extra_options: &[(&CStr, &CStr)],
     ) -> Result<Arc<Self>, String> {
-        Self::load_with_options(helper, thumbnail, &[])
+        Self::load_with_options(helper, thumbnail, extra_options)
     }
 
     fn load_with_options(
@@ -251,7 +251,14 @@ impl Api {
                 (c"config", c"no"),
                 (c"load-scripts", c"no"),
                 (c"vo", c"libmpv"),
-                (c"hwdec", c"auto-safe"),
+                (
+                    c"hwdec",
+                    if cfg!(windows) && std::env::var_os("FOXIDE_ANGLE_RUNTIME").is_some() {
+                        c"dxva2,d3d11va-copy"
+                    } else {
+                        c"auto-safe"
+                    },
+                ),
                 (c"keep-open", c"yes"),
                 (c"terminal", c"no"),
                 (c"input-default-bindings", c"no"),
@@ -527,6 +534,8 @@ pub struct Snapshot {
     pub volume: f64,
     pub muted: bool,
     pub hwdec: String,
+    pub audio_spdif: String,
+    pub audio_exclusive: String,
     pub has_artwork: bool,
     pub shader_count: usize,
     pub tracks: Arc<[Track]>,
@@ -1302,7 +1311,7 @@ impl Engine {
         let helper = helper
             .map(player_services::VideoSiteTool::new)
             .transpose()?;
-        let api = Api::load(helper.as_ref(), thumbnail, &[])?;
+        let api = Api::load(helper.as_ref(), thumbnail, extra_options)?;
         let ready = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
@@ -1512,6 +1521,8 @@ impl Engine {
                         volume: client.number(c"volume"),
                         muted: client.get(c"mute") == "yes",
                         hwdec: client.get(c"hwdec-current"),
+                        audio_spdif: client.get(c"audio-spdif"),
+                        audio_exclusive: client.get(c"audio-exclusive"),
                         has_artwork,
                         shader_count,
                         tracks: tracks.clone(),
@@ -1596,6 +1607,32 @@ fn metadata_tag(client: &Api, key: &str) -> String {
         return value;
     }
     client.dynamic(&format!("metadata/by-key/{}", key.to_ascii_uppercase()))
+}
+
+fn enqueue_playlist(sender: &SyncSender<Request>, paths: Arc<Vec<PathBuf>>) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    sender
+        .try_send(Request::Playlist(paths))
+        .map_err(|e| format!("Player is busy: {e}"))
+}
+
+fn send_playlist(
+    paths: &[PathBuf],
+    mut send: impl FnMut(&[String]) -> Result<(), String>,
+) -> Result<(), String> {
+    for (index, path) in paths.iter().enumerate() {
+        let args = vec![
+            "loadfile".into(),
+            player_core::external_path(path.clone())
+                .to_string_lossy()
+                .into_owned(),
+            if index == 0 { "replace" } else { "append" }.into(),
+        ];
+        send(&args)?;
+    }
+    Ok(())
 }
 
 fn stop_and_join(stop: &AtomicBool, worker: &mut Option<thread::JoinHandle<()>>) {
@@ -1821,6 +1858,77 @@ mod snapshot_allocation_tests {
             last_snapshot.error,
             last_snapshot.command_error
         );
+    }
+
+    #[test]
+    #[ignore = "Native libmpv visualization acceptance; requires a generated WAV fixture and libmpv"]
+    #[cfg(feature = "system-media-integration")]
+    fn native_audio_visualization_filter_processes_audio_without_stopping_playback() {
+        use std::time::Instant;
+
+        let fixture = std::env::var("FOXIDE_AUDIO_VISUALIZATION_FIXTURE")
+            .expect("workflow must provide the audio visualization fixture");
+        let engine = Engine::new().expect("libmpv must be available");
+        for (name, value) in [("vo", "null"), ("ao", "null"), ("pause", "no")] {
+            engine
+                .command(vec!["set".into(), name.into(), value.into()])
+                .unwrap();
+        }
+        engine.ready.store(true, Ordering::Release);
+        engine
+            .command(vec!["loadfile".into(), fixture, "replace".into()])
+            .unwrap();
+
+        let load_deadline = Instant::now() + Duration::from_secs(15);
+        let (audio_track_id, start_position) = loop {
+            let snapshot = engine.snapshot().unwrap_or_default();
+            assert!(
+                snapshot.error.is_empty(),
+                "libmpv failed to load audio fixture: {}",
+                snapshot.error
+            );
+            if snapshot.loaded
+                && let Some(track) = snapshot
+                    .tracks
+                    .iter()
+                    .find(|track| track.kind == "audio" && track.selected)
+            {
+                break (track.id, snapshot.position);
+            }
+            assert!(
+                Instant::now() < load_deadline,
+                "libmpv did not load an audio track from the fixture"
+            );
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert!(audio_track_id > 0);
+
+        engine
+            .command(vec![
+                "set".into(),
+                "lavfi-complex".into(),
+                crate::audio_visualization_filter(audio_track_id),
+            ])
+            .unwrap();
+        let playback_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let snapshot = engine.snapshot().unwrap_or_default();
+            assert!(
+                snapshot.error.is_empty() && snapshot.command_error.is_empty(),
+                "libmpv rejected the visualization graph: {} {}",
+                snapshot.error,
+                snapshot.command_error
+            );
+            if snapshot.loaded && snapshot.position > start_position + 0.1 {
+                engine.command(vec!["stop".into()]).unwrap();
+                return;
+            }
+            assert!(
+                Instant::now() < playback_deadline,
+                "audio playback did not advance with the visualization graph enabled"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
@@ -2389,6 +2497,61 @@ mod snapshot_allocation_tests {
             .filter(|pair| pair[0] <= 0 && pair[1] > 0)
             .count();
         crossings as f64 * f64::from(sample_rate) / samples.len() as f64
+    }
+
+    #[test]
+    #[ignore = "Native passthrough snapshot acceptance; requires libmpv"]
+    #[cfg(feature = "system-media-integration")]
+    fn native_snapshot_tracks_audio_passthrough_settings() {
+        use std::time::Instant;
+
+        const CODECS: &str = "ac3,eac3,dts,dts-hd,truehd";
+        let engine = Engine::new().expect("libmpv must be available");
+        engine.ready.store(true, Ordering::Release);
+        for (name, value) in [
+            ("vo", "null"),
+            ("ao", "null"),
+            ("audio-spdif", CODECS),
+            ("audio-exclusive", "yes"),
+        ] {
+            engine
+                .command(vec!["set".into(), name.into(), value.into()])
+                .unwrap();
+        }
+
+        let wait_for_settings = |audio_spdif: &str, audio_exclusive: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                let snapshot = engine.snapshot().unwrap_or_default();
+                assert!(
+                    snapshot.error.is_empty() && snapshot.command_error.is_empty(),
+                    "libmpv rejected passthrough settings: {} {}",
+                    snapshot.error,
+                    snapshot.command_error
+                );
+                if snapshot.audio_spdif == audio_spdif
+                    && snapshot.audio_exclusive == audio_exclusive
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            let snapshot = engine.snapshot().unwrap_or_default();
+            panic!(
+                "libmpv snapshot reported passthrough settings {:?}/{:?}, expected {:?}/{:?}",
+                snapshot.audio_spdif, snapshot.audio_exclusive, audio_spdif, audio_exclusive
+            );
+        };
+
+        wait_for_settings(CODECS, "yes");
+        engine
+            .command(vec!["set".into(), "audio-spdif".into(), "no".into()])
+            .unwrap();
+        engine
+            .command(vec!["set".into(), "audio-exclusive".into(), "no".into()])
+            .unwrap();
+        wait_for_settings("no", "no");
+        engine.command(vec!["stop".into()]).unwrap();
     }
 }
 

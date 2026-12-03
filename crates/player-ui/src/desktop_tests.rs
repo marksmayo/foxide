@@ -1,4 +1,174 @@
+#![allow(clippy::field_reassign_with_default)]
 use super::*;
+
+#[test]
+fn audio_visualization_refresh_only_runs_for_media_or_track_changes() {
+    let audio_track = player_render::Track {
+        id: 1,
+        label: "Audio".into(),
+        kind: "audio".into(),
+        selected: true,
+    };
+    let current = Snapshot {
+        path: "song.flac".into(),
+        tracks: vec![audio_track.clone()].into(),
+        loaded: true,
+        position: 1.0,
+        ..Snapshot::default()
+    };
+    let next_tick = Snapshot {
+        position: 2.0,
+        ..current.clone()
+    };
+    assert!(!audio_visualization_source_changed(&current, &next_tick));
+
+    let next_media = Snapshot {
+        path: "next.flac".into(),
+        ..next_tick.clone()
+    };
+    assert!(audio_visualization_source_changed(&current, &next_media));
+
+    let next_audio_track = Snapshot {
+        tracks: vec![player_render::Track {
+            id: 2,
+            ..audio_track
+        }]
+        .into(),
+        ..next_tick
+    };
+    assert!(audio_visualization_source_changed(
+        &current,
+        &next_audio_track
+    ));
+}
+
+#[test]
+fn subtitle_track_changes_do_not_refresh_the_audio_visualization() {
+    let current = Snapshot {
+        path: "song.flac".into(),
+        tracks: vec![
+            player_render::Track {
+                id: 1,
+                label: "Audio".into(),
+                kind: "audio".into(),
+                selected: true,
+            },
+            player_render::Track {
+                id: 2,
+                label: "Subtitles".into(),
+                kind: "subtitle".into(),
+                selected: false,
+            },
+        ]
+        .into(),
+        loaded: true,
+        ..Snapshot::default()
+    };
+    let subtitles_selected = Snapshot {
+        tracks: vec![
+            current.tracks[0].clone(),
+            player_render::Track {
+                selected: true,
+                ..current.tracks[1].clone()
+            },
+        ]
+        .into(),
+        ..current.clone()
+    };
+    assert!(!audio_visualization_source_changed(
+        &current,
+        &subtitles_selected
+    ));
+}
+
+#[test]
+fn selected_video_track_changes_refresh_the_audio_visualization() {
+    let current = Snapshot {
+        path: "movie.mkv".into(),
+        tracks: vec![
+            player_render::Track {
+                id: 1,
+                label: "Audio".into(),
+                kind: "audio".into(),
+                selected: true,
+            },
+            player_render::Track {
+                id: 3,
+                label: "Video".into(),
+                kind: "video".into(),
+                selected: false,
+            },
+        ]
+        .into(),
+        loaded: true,
+        ..Snapshot::default()
+    };
+    let video_selected = Snapshot {
+        tracks: vec![
+            current.tracks[0].clone(),
+            player_render::Track {
+                selected: true,
+                ..current.tracks[1].clone()
+            },
+        ]
+        .into(),
+        ..current.clone()
+    };
+    assert!(audio_visualization_source_changed(
+        &current,
+        &video_selected
+    ));
+}
+
+#[test]
+fn audio_passthrough_rolls_back_when_a_later_engine_command_fails() {
+    let requested = vec![
+        vec!["set".into(), "audio-spdif".into(), "ac3,eac3,dts".into()],
+        vec!["set".into(), "audio-exclusive".into(), "yes".into()],
+    ];
+    let previous = vec![
+        vec!["set".into(), "audio-spdif".into(), "no".into()],
+        vec!["set".into(), "audio-exclusive".into(), "no".into()],
+    ];
+    let mut sent = Vec::new();
+
+    let result = execute_commands_with_rollback(&requested, &previous, |command| {
+        sent.push(command);
+        if sent.len() == 2 {
+            Err("exclusive audio was rejected".into())
+        } else {
+            Ok(())
+        }
+    });
+
+    assert_eq!(result, Err("exclusive audio was rejected".into()));
+    assert_eq!(
+        sent,
+        [
+            requested[0].clone(),
+            requested[1].clone(),
+            previous[0].clone(),
+            previous[1].clone()
+        ]
+    );
+}
+
+#[test]
+fn audio_passthrough_is_not_confirmed_without_engine_commands() {
+    assert_eq!(audio_passthrough_commands_from_effects(&[]), None);
+
+    let effects = [
+        Effect::Engine(vec!["set".into(), "audio-spdif".into(), "no".into()]),
+        Effect::Engine(vec!["set".into(), "audio-exclusive".into(), "no".into()]),
+    ];
+    assert_eq!(
+        audio_passthrough_commands_from_effects(&effects),
+        Some(vec![
+            vec!["set".into(), "audio-spdif".into(), "no".into()],
+            vec!["set".into(), "audio-exclusive".into(), "no".into()],
+        ])
+    );
+}
 
 #[test]
 fn audio_export_menu_actions_select_only_supported_output_profiles() {
@@ -241,10 +411,9 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     }
     ui.window().set_size(slint::PhysicalSize::new(1180, 770));
     ui.show().unwrap();
-    let controller_state = Rc::new(RefCell::new(UiState {
-        loaded: true,
-        ..UiState::default()
-    }));
+    let mut controller_state = UiState::default();
+    controller_state.loaded = true;
+    let controller_state = Rc::new(RefCell::new(controller_state));
     let _controller_timer = controller_navigation::install(&ui, controller_state.clone(), None);
     for action in [
         controller_navigation::ControllerAction::FocusPrevious,
@@ -284,6 +453,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     );
     ui.set_panel("".into());
     let state = Rc::new(RefCell::new(UiState::default()));
+
     state.borrow_mut().loaded = true;
     let pip_window = install_controls(&ui, &state, &None);
     use std::io::{Seek, SeekFrom, Write};
@@ -323,12 +493,12 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     assert!(!ui.get_disc_playback());
     assert!(ui.get_status().contains("no supported ISO9660 or UDF"));
     ui.invoke_disc_picked(false, dvd.to_string_lossy().into_owned().into());
-    assert_eq!(state.borrow().playlist, vec![dvd]);
+    assert_eq!(state.borrow().playlist.as_ref(), &vec![dvd]);
     assert_eq!(ui.get_queue_count(), 1);
     assert!(ui.get_disc_playback());
     assert!(ui.get_status().contains("Playback engine unavailable"));
     ui.invoke_disc_picked(true, bluray.to_string_lossy().into_owned().into());
-    assert_eq!(state.borrow().playlist, vec![bluray]);
+    assert_eq!(state.borrow().playlist.as_ref(), &vec![bluray]);
     assert_eq!(ui.get_queue_count(), 1);
     assert!(ui.get_disc_playback());
     let dvd_iso = disc_root.join("dvd.iso");
@@ -351,7 +521,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     descriptor[6] = 1;
     image.write_all(&descriptor).unwrap();
     ui.invoke_disc_picked(false, dvd_iso.to_string_lossy().into_owned().into());
-    assert_eq!(state.borrow().playlist, vec![dvd_iso]);
+    assert_eq!(state.borrow().playlist.as_ref(), &vec![dvd_iso]);
     assert_eq!(ui.get_queue_count(), 1);
     assert!(ui.get_disc_playback());
     let bluray_iso = disc_root.join("bluray.iso");
@@ -384,7 +554,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         image.write_all(&descriptor).unwrap();
     }
     ui.invoke_disc_picked(true, bluray_iso.to_string_lossy().into_owned().into());
-    assert_eq!(state.borrow().playlist, vec![bluray_iso]);
+    assert_eq!(state.borrow().playlist.as_ref(), &vec![bluray_iso]);
     assert_eq!(ui.get_queue_count(), 1);
     assert!(ui.get_disc_playback());
     assert!(ui.get_status().contains("Playback engine unavailable"));
@@ -402,7 +572,14 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     std::fs::remove_dir_all(disc_root).unwrap();
     state.borrow_mut().loaded = true;
     state.borrow_mut().paused = true;
+
     ui.set_loaded(true);
+    ui.invoke_action("audio-passthrough".into(), 1.0);
+    assert!(
+        !ui.get_audio_passthrough(),
+        "the menu must wait for native settings instead of accepting a queued request"
+    );
+    assert!(!state.borrow().audio_passthrough);
     ui.set_has_video(true);
     ui.set_media_title("Parallax.mkv".into());
     ui.set_paused(true);
@@ -862,6 +1039,63 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     assert_eq!(actions.borrow().len(), action_count);
     ui.set_loaded(true);
     actions.borrow_mut().clear();
+    ui.set_panorama_active(true);
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position: slint::LogicalPosition::new(700.0, 350.0),
+            button: slint::platform::PointerEventButton::Left,
+        });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(710.0, 340.0),
+        });
+    assert_eq!(
+        &*actions.borrow(),
+        &[
+            ("panorama-yaw".into(), -5.0),
+            ("panorama-pitch".into(), 5.0)
+        ]
+    );
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(720.0, 330.0),
+        });
+    assert_eq!(
+        &*actions.borrow(),
+        &[
+            ("panorama-yaw".into(), -5.0),
+            ("panorama-pitch".into(), 5.0),
+            ("panorama-yaw".into(), -5.0),
+            ("panorama-pitch".into(), 5.0),
+        ],
+        "drag navigation updates incrementally while the pointer moves"
+    );
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+            position: slint::LogicalPosition::new(720.0, 330.0),
+            button: slint::platform::PointerEventButton::Left,
+        });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(700.0, 350.0),
+            delta_x: 20.0,
+            delta_y: 10.0,
+        });
+    assert_eq!(
+        &actions.borrow()[4..],
+        &[
+            ("panorama-yaw".into(), -10.0),
+            ("panorama-pitch".into(), -5.0)
+        ]
+    );
+    ui.set_panorama_active(false);
+    actions.borrow_mut().clear();
+    ui.set_panorama_active(true);
+    ui.invoke_open_url("https://example.test/next.mp4".into());
+    assert!(
+        !ui.get_panorama_active(),
+        "opening a new URL exits panorama mode"
+    );
     assert!(ui.invoke_shortcut("k".into(), true, false, false, false));
     assert_eq!(&*actions.borrow(), &[("pause".into(), 0.0)]);
     ui.invoke_save_binding("F2".into(), "next".into());
@@ -1255,6 +1489,38 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         !ui.get_has_video(),
         "Audio-only playback must not enable frame/video controls"
     );
+    let mut visualization = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(8, 8);
+    visualization
+        .make_mut_slice()
+        .fill(slint::Rgb8Pixel { r: 255, g: 0, b: 0 });
+    ui.set_video_frame(slint::Image::from_rgb8(visualization));
+    ui.set_audio_visualization(true);
+    let size = ui.window().size();
+    let mut visualization_pixels =
+        vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
+    ui.window().request_redraw();
+    rendered_window.draw_if_needed(|renderer| {
+        renderer.render(&mut visualization_pixels, size.width as usize);
+    });
+    let visualization_pixels = visualization_pixels
+        .iter()
+        .filter(|pixel| pixel.r > 240 && pixel.g < 10 && pixel.b < 10)
+        .count();
+    assert!(
+        visualization_pixels > 2500,
+        "Audio visualization frames must be visible without a source video track: {visualization_pixels} red pixels"
+    );
+    ui.set_audio_visualization(false);
+    snapshot.audio_spdif = "ac3,eac3,dts,dts-hd,truehd".into();
+    snapshot.audio_exclusive = "yes".into();
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert!(ui.get_audio_passthrough());
+    snapshot.audio_exclusive = "no".into();
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert!(
+        !ui.get_audio_passthrough(),
+        "passthrough requires both native settings to remain enabled"
+    );
     snapshot.command_error = "Unsupported optional renderer control".into();
     refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
     assert!(ui.get_loaded() && state.borrow().loaded);
@@ -1397,7 +1663,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         }),
     };
     let controls = Rc::new(RefCell::new(UiState::default()));
-    controls.borrow_mut().playlist.push(audio_source.clone());
+    controls.borrow_mut().playlist = vec![audio_source.clone()].into();
     controls.borrow_mut().confirm_loaded(60.0);
     let intro_snapshot = Snapshot {
         path: player_core::external_path(audio_source.clone())
@@ -1440,16 +1706,18 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         &ui,
         &controls,
         &None,
-        Rc::new(RefCell::new(None)),
-        Arc::new(|_, _| Ok(None)),
-        Rc::new(move || Some(intro_snapshot.clone())),
-        Rc::new(move |action| {
-            captured_intro_actions.borrow_mut().push(action.clone());
-            if let Some(ui) = intro_window.upgrade() {
-                dispatch(&ui, &intro_state, &None, action);
-            }
-        }),
-        audio_export_services,
+        ControlServices {
+            intro_lookup_cancel: Rc::new(RefCell::new(None)),
+            intro_lookup: Arc::new(|_, _| Ok(None)),
+            intro_snapshot: Rc::new(move || Some(intro_snapshot.clone())),
+            intro_action_dispatch: Rc::new(move |action: Action| {
+                captured_intro_actions.borrow_mut().push(action.clone());
+                if let Some(ui) = intro_window.upgrade() {
+                    dispatch(&ui, &intro_state, &None, action);
+                }
+            }),
+            audio_export: audio_export_services,
+        },
     );
     ui.invoke_action("skip-intro".into(), 0.0);
     assert_eq!(
@@ -1457,7 +1725,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         &[Action::SeekAbsolute(12.0)],
         "the visible Skip intro action seeks to the end of the marked chapter"
     );
-    controls.borrow_mut().playlist.clear();
+    controls.borrow_mut().playlist = Arc::new(Vec::new());
     controls.borrow_mut().loaded = false;
     ui.set_loaded(false);
     ui.set_skip_intro_available(false);
@@ -1480,6 +1748,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     assert_eq!(controls.borrow().playlist.len(), 2);
     controls.borrow_mut().confirm_loaded(120.0);
     ui.set_loaded(true);
+    ui.set_has_video(true);
     ui.set_status("Playing current item".into());
     ui.invoke_filter_queue("two".into());
     ui.invoke_files_picked(
@@ -1519,6 +1788,8 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         ("equalizer", 1.0),
         ("secondary-subtitle", 2.0),
         ("frame-step", 0.0),
+        ("stereo-3d", 1.0),
+        ("panorama-360", 1.0),
     ] {
         controls.borrow_mut().confirm_loaded(120.0);
         ui.invoke_action(name.into(), value);
@@ -1845,7 +2116,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     assert_eq!(ui.get_update_status(), "Foxide is up to date.");
     {
         let mut state = controls.borrow_mut();
-        state.playlist = vec![audio_source.clone()];
+        state.playlist = vec![audio_source.clone()].into();
         state.selected = 0;
         state.confirm_loaded(1.0);
     }
@@ -1997,6 +2268,92 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         ui.get_webdav_status().contains("Invalid URL"),
         "an older result cannot replace the latest input error"
     );
+}
+
+#[test]
+fn navigation_clears_active_visualization_and_switches_queue_item_in_engine() {
+    let mut state = UiState::default();
+    state.playlist = vec!["first.flac".into(), "second.flac".into()].into();
+    state.loaded = true;
+    state.audio_visualization = true;
+    let effects = dispatch_action(&mut state, Action::Next);
+    assert_eq!(
+        effects,
+        [
+            Effect::Engine(vec!["set".into(), "lavfi-complex".into(), String::new()]),
+            Effect::PlayPlaylistIndex(1),
+        ]
+    );
+    assert_eq!(state.selected, 1);
+    assert!(!state.audio_visualization);
+    assert!(state.loaded);
+}
+
+#[test]
+fn invalid_navigation_does_not_clear_active_visualization() {
+    let mut state = UiState::default();
+    state.playlist = vec!["only.flac".into()].into();
+    state.audio_visualization = true;
+    assert!(dispatch_action(&mut state, Action::Next).is_empty());
+    assert!(state.audio_visualization);
+    assert_eq!(state.selected, 0);
+}
+
+#[test]
+fn stopping_clears_active_visualization_before_stopping_engine() {
+    let mut state = UiState::default();
+    state.playlist = vec!["current.flac".into(), "next.flac".into()].into();
+    state.selected = 0;
+    state.loaded = true;
+    state.audio_visualization = true;
+    assert_eq!(
+        dispatch_action(&mut state, Action::Stop),
+        [
+            Effect::Engine(vec!["set".into(), "lavfi-complex".into(), String::new()]),
+            Effect::Stop,
+        ]
+    );
+    assert!(!state.audio_visualization);
+    assert!(!state.loaded);
+}
+
+#[test]
+fn opening_a_queue_clears_active_visualization_before_loading() {
+    let mut state = UiState::default();
+    state.playlist = vec!["current.flac".into()].into();
+    state.loaded = true;
+    state.audio_visualization = true;
+    assert_eq!(
+        dispatch_action(&mut state, Action::Open(vec!["replacement.flac".into()])),
+        [
+            Effect::Engine(vec!["set".into(), "lavfi-complex".into(), String::new()]),
+            Effect::LoadPlaylist(vec!["replacement.flac".into()].into()),
+        ]
+    );
+    assert!(!state.audio_visualization);
+    assert!(!state.loaded);
+}
+
+#[test]
+fn opening_an_empty_queue_keeps_the_active_visualization() {
+    let mut state = UiState::default();
+    state.playlist = vec!["current.flac".into()].into();
+    state.loaded = true;
+    state.audio_visualization = true;
+    assert!(dispatch_action(&mut state, Action::Open(Vec::new())).is_empty());
+    assert!(state.audio_visualization);
+    assert!(state.loaded);
+    assert_eq!(state.playlist.as_slice(), &[PathBuf::from("current.flac")]);
+}
+
+#[test]
+fn invalid_selection_keeps_the_visualization_filter_active() {
+    let mut state = UiState::default();
+    state.playlist = vec!["current.flac".into()].into();
+    state.audio_visualization = true;
+    assert!(dispatch_action(&mut state, Action::Select(4)).is_empty());
+    assert!(state.audio_visualization);
+    assert_eq!(state.selected, 0);
 }
 
 #[cfg(windows)]
