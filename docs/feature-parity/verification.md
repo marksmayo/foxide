@@ -103,3 +103,19 @@ The Windows gesture smoke used a generated H.264 fixture: a 40 px horizontal dra
 ## Subtitle acceptance refresh on 2026-12-02
 
 PR #41 is merged with all seven hosted workflows passing on its exact head `7aae91c`. On that Windows source snapshot, 22 `player-services` tests and 33 desktop UI tests passed; one Windows user-session-only system-media test was ignored. The full default-feature workspace coverage gate passed at **92.28% lines**. Live OpenSubtitles account/provider behavior and visible playback of a downloaded subtitle against real media remain unverified, so the gap stays in progress and receives no medal.
+
+## Exact-main Windows native playback evidence (`b98b8a8`, 2026-12-03)
+
+On a clean worktree whose Git tree matches `origin/main` at `b98b8a89064b09e596fc638795c2c91a8e2ece32`, generated local fixtures and the repository's libmpv runtime passed five ignored native acceptance tests:
+
+- Embedded title/artist/album metadata reached the player snapshot.
+- Intro chapter markers reached the player snapshot.
+- The production audio-visualization filter processed a generated frequency-sweep WAV while playback advanced.
+- Next and Previous selected the expected audio queue items.
+- Mixed 44.1 kHz and 48 kHz tones produced a 4,000 ms decoded PCM capture with the expected 440 Hz and 880 Hz tracks and **0 ms longest internal silence** at the automatic transition.
+
+These checks establish native decoded playback, snapshot, and compositor-pipeline behavior. PCM capture is not listening through a physical output device; physical multi-track listening and receiver-confirmed HD passthrough remain pending. The generated fixtures were temporary, ignored local files.
+
+The exact-main desktop suite passed: player-ui library 35/35, desktop binary 53 passed and one Windows-session test ignored, shortcuts 1/1, and state integration 15/15. Workspace coverage passed the 90% line gate at **92.03%** (6,733/7,316 lines) and **91.03%** regions (10,766/11,827).
+
+The ignored Windows SMTC session test was also run locally. Windows accepted session setup and state publication, but its session manager exposed zero sessions, so the test skipped metadata readback and transport assertions. This result does not verify local Windows SMTC behavior; the PR #56 hosted session evidence remains the available successful Windows integration check. No new feature medal is claimed.
