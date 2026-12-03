@@ -2025,6 +2025,7 @@ mod snapshot_allocation_tests {
             .expect("workflow must provide the first short audio fixture");
         let second = std::env::var("FOXIDE_GAPLESS_SECOND")
             .expect("workflow must provide the second short audio fixture");
+        let second_path = second.clone();
         let engine = Engine::new().expect("libmpv must be available");
         for (name, value) in [("vo", "null"), ("ao", "null"), ("pause", "no")] {
             engine
@@ -2036,7 +2037,7 @@ mod snapshot_allocation_tests {
             .command(vec!["loadfile".into(), first, "replace".into()])
             .unwrap();
         engine
-            .command(vec!["loadfile".into(), second, "append".into()])
+            .command(vec!["loadfile".into(), second.clone(), "append".into()])
             .unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -2045,7 +2046,7 @@ mod snapshot_allocation_tests {
             if !snapshot.error.is_empty() {
                 panic!("libmpv failed to play queued audio: {}", snapshot.error);
             }
-            if snapshot.loaded && snapshot.playlist_position == 1 {
+            if snapshot.loaded && snapshot.path == second_path {
                 engine.command(vec!["stop".into()]).unwrap();
                 return;
             }
@@ -2064,6 +2065,8 @@ mod snapshot_allocation_tests {
             .expect("workflow must provide the first short audio fixture");
         let second = std::env::var("FOXIDE_GAPLESS_SECOND")
             .expect("workflow must provide the second short audio fixture");
+        let first_path = first.clone();
+        let second_path = second.clone();
         let engine = Engine::new().expect("libmpv must be available");
         for (name, value) in [("vo", "null"), ("ao", "null"), ("pause", "no")] {
             engine
@@ -2072,13 +2075,13 @@ mod snapshot_allocation_tests {
         }
         engine.ready.store(true, Ordering::Release);
         engine
-            .command(vec!["loadfile".into(), first, "replace".into()])
+            .command(vec!["loadfile".into(), first.clone(), "replace".into()])
             .unwrap();
         engine
-            .command(vec!["loadfile".into(), second, "append".into()])
+            .command(vec!["loadfile".into(), second.clone(), "append".into()])
             .unwrap();
 
-        let wait_for_position = |position, action: &str| {
+        let wait_for_track = |expected_path: &str, action: &str| {
             let deadline = Instant::now() + Duration::from_secs(15);
             while Instant::now() < deadline {
                 let snapshot = engine.snapshot().unwrap_or_default();
@@ -2087,23 +2090,23 @@ mod snapshot_allocation_tests {
                     "libmpv failed during {action}: {}",
                     snapshot.error
                 );
-                if snapshot.loaded && snapshot.playlist_position == position {
+                if snapshot.loaded && snapshot.path == expected_path {
                     return;
                 }
                 thread::sleep(Duration::from_millis(20));
             }
-            panic!("libmpv did not select playlist position {position} after {action}");
+            panic!("libmpv did not select {expected_path:?} after {action}");
         };
 
-        wait_for_position(0, "loading the first track");
+        wait_for_track(&first_path, "loading the first track");
         engine
             .command(vec!["set".into(), "playlist-pos".into(), "1".into()])
             .unwrap();
-        wait_for_position(1, "Next selecting the second queue item");
+        wait_for_track(&second_path, "Next selecting the second queue item");
         engine
             .command(vec!["set".into(), "playlist-pos".into(), "0".into()])
             .unwrap();
-        wait_for_position(0, "Previous selecting the first queue item");
+        wait_for_track(&first_path, "Previous selecting the first queue item");
         engine.command(vec!["stop".into()]).unwrap();
     }
 
@@ -2117,6 +2120,7 @@ mod snapshot_allocation_tests {
             .expect("workflow must provide the first short audio fixture");
         let second = std::env::var("FOXIDE_GAPLESS_SECOND")
             .expect("workflow must provide the second short audio fixture");
+        let second_path = second.clone();
         let capture = std::env::var("FOXIDE_GAPLESS_CAPTURE")
             .expect("workflow must provide a PCM capture path");
         let engine = Engine::new_audio_capture(std::path::Path::new(&capture))
@@ -2126,7 +2130,7 @@ mod snapshot_allocation_tests {
             .command(vec!["loadfile".into(), first, "replace".into()])
             .unwrap();
         engine
-            .command(vec!["loadfile".into(), second, "append".into()])
+            .command(vec!["loadfile".into(), second.clone(), "append".into()])
             .unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -2138,7 +2142,7 @@ mod snapshot_allocation_tests {
                 snapshot.error
             );
             if snapshot.loaded
-                && snapshot.playlist_position == 1
+                && snapshot.path == second_path
                 && snapshot.duration > 0.0
                 && snapshot.position >= snapshot.duration - 0.02
             {
@@ -2172,6 +2176,7 @@ mod snapshot_allocation_tests {
             .expect("workflow must provide the first short audio fixture");
         let second = std::env::var("FOXIDE_GAPLESS_SECOND")
             .expect("workflow must provide the second short audio fixture");
+        let second_path = second.clone();
         let sink = std::env::var("FOXIDE_GAPLESS_PULSE_SINK")
             .expect("workflow must provide the virtual PulseAudio sink name");
         let monitor = format!("{sink}.monitor");
@@ -2206,7 +2211,7 @@ mod snapshot_allocation_tests {
             .command(vec!["loadfile".into(), first, "replace".into()])
             .unwrap();
         engine
-            .command(vec!["loadfile".into(), second, "append".into()])
+            .command(vec!["loadfile".into(), second.clone(), "append".into()])
             .unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -2220,7 +2225,7 @@ mod snapshot_allocation_tests {
                 "libmpv failed to play through PulseAudio: {}",
                 snapshot.error
             );
-            if snapshot.playlist_position == 1 {
+            if snapshot.path == second_path {
                 let started = second_track_started.get_or_insert_with(Instant::now);
                 if started.elapsed() >= Duration::from_millis(1_500) {
                     break;
@@ -2231,10 +2236,9 @@ mod snapshot_allocation_tests {
         engine.command(vec!["stop".into()]).unwrap();
         assert!(
             second_track_started.is_some(),
-            "libmpv did not advance to the second queued track: loaded={}, path={:?}, playlist_position={}, position={:.3}, duration={:.3}, paused={}, error={:?}, command_error={:?}",
+            "libmpv did not advance to the second queued track: loaded={}, path={:?}, position={:.3}, duration={:.3}, paused={}, error={:?}, command_error={:?}",
             last_snapshot.loaded,
             last_snapshot.path,
-            last_snapshot.playlist_position,
             last_snapshot.position,
             last_snapshot.duration,
             last_snapshot.paused,
