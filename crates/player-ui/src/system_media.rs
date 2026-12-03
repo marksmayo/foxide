@@ -626,7 +626,8 @@ mod tests {
             PathBuf::from("first.mp3"),
             PathBuf::from("private/current.mp3"),
             PathBuf::from("next.mp3"),
-        ];
+        ]
+        .into();
         state.selected = 1;
         state.confirm_loaded(90.0);
         let snapshot = Snapshot {
