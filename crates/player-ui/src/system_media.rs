@@ -620,15 +620,13 @@ mod tests {
         })
         .expect("the private D-Bus session should allow MPRIS registration");
 
-        let mut state = UiState {
-            playlist: vec![
-                PathBuf::from("first.mp3"),
-                PathBuf::from("private/current.mp3"),
-                PathBuf::from("next.mp3"),
-            ],
-            selected: 1,
-            ..UiState::default()
-        };
+        let mut state = UiState::default();
+        state.playlist = vec![
+            PathBuf::from("first.mp3"),
+            PathBuf::from("private/current.mp3"),
+            PathBuf::from("next.mp3"),
+        ];
+        state.selected = 1;
         state.confirm_loaded(90.0);
         let snapshot = Snapshot {
             path: "C:/private/current.mp3".into(),
