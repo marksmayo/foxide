@@ -726,7 +726,7 @@ impl UiState {
     }
 
     pub fn reset_video_control_state(&mut self) {
-        self.video_control = Box::default();
+        *self.video_control = VideoControlState::default();
     }
 }
 
