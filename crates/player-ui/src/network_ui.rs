@@ -73,7 +73,7 @@ impl HttpClient for SystemHttp {
 }
 
 pub struct WebDavController {
-    active: Arc<RefCell<Option<Arc<AtomicBool>>>>,
+    active: Rc<RefCell<Option<Arc<AtomicBool>>>>,
     generation: Arc<AtomicU64>,
     jobs: Jobs,
 }
@@ -98,7 +98,7 @@ pub fn install_webdav_with_client<C: HttpClient + 'static>(
     ui: &PlayerWindow,
     client: Arc<C>,
 ) -> WebDavController {
-    let active = Arc::new(RefCell::new(None::<Arc<AtomicBool>>));
+    let active = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
     let generation = Arc::new(AtomicU64::new(0));
     let jobs: Jobs = Rc::new(RefCell::new(Vec::new()));
 

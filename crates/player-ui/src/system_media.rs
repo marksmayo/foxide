@@ -1,3 +1,4 @@
+#![allow(clippy::field_reassign_with_default)]
 use super::PlayerWindow;
 use player_render::Snapshot;
 use player_ui::{
@@ -413,11 +414,11 @@ mod tests {
     #[test]
     fn publishes_current_track_metadata_and_transport_capabilities() {
         let mut state = UiState::default();
-        state.playlist = vec![
+        state.playlist = std::sync::Arc::new(vec![
             PathBuf::from("first.mp3"),
             PathBuf::from("current.mp3"),
             PathBuf::from("next.mp3"),
-        ];
+        ]);
         state.selected = 1;
         state.confirm_loaded(90.0);
         let snapshot = Snapshot {
@@ -625,7 +626,8 @@ mod tests {
             PathBuf::from("first.mp3"),
             PathBuf::from("private/current.mp3"),
             PathBuf::from("next.mp3"),
-        ];
+        ]
+        .into();
         state.selected = 1;
         state.confirm_loaded(90.0);
         let snapshot = Snapshot {

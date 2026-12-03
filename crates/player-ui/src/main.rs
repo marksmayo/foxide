@@ -8,7 +8,9 @@ use clap::Parser;
 use player_cast::{CastController, CastEvent, CastOptions, CertificatePin};
 use player_render::{AudioExportFormat, Engine, Snapshot};
 use player_settings::Preferences;
-use player_ui::{Action, DiscKind, DiscNavigationAction, Effect, UiState, VideoControl};
+use player_ui::{
+    Action, DiscKind, DiscNavigationAction, Effect, PlaybackControl, UiState, VideoControl,
+};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{
     cell::{Cell, RefCell},
@@ -345,6 +347,28 @@ fn dispatch_disc_navigation(
     send_disc_commands(ui, engine, effects);
 }
 
+fn dispatch_playback_control(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Option<Rc<Engine>>,
+    control: PlaybackControl,
+) {
+    for effect in state.borrow().dispatch_playback_control(control) {
+        let Effect::Engine(args) = effect else {
+            debug_assert!(false, "playback controls must produce engine commands only");
+            continue;
+        };
+        match engine {
+            Some(engine) => {
+                if let Err(error) = engine.command(args) {
+                    ui.set_status(error.into());
+                }
+            }
+            None => ui.set_status("Playback engine unavailable — see setup instructions".into()),
+        }
+    }
+}
+
 fn dispatch(
     ui: &PlayerWindow,
     state: &Rc<RefCell<UiState>>,
@@ -352,10 +376,11 @@ fn dispatch(
     action: Action,
 ) {
     let disc_playback = match &action {
-        Action::Open(_) | Action::Select(_) | Action::Stop => Some(false),
+        Action::Open(files) if !files.is_empty() => Some(false),
+        Action::Select(_) | Action::Stop => Some(false),
         _ => None,
     };
-    let queue_changed = matches!(action, Action::Open(_));
+    let queue_changed = matches!(&action, Action::Open(files) if !files.is_empty());
     let passthrough_request = match &action {
         Action::SetAudioPassthrough(enabled) => Some(*enabled),
         _ => None,
@@ -414,8 +439,25 @@ fn dispatch(
         return;
     }
     for effect in effects {
+        if let Effect::LoadPlaylist(paths) = &effect {
+            match engine {
+                Some(engine) => {
+                    if let Err(error) = engine.load_playlist(paths.clone()) {
+                        ui.set_status(error.into());
+                    }
+                }
+                None => {
+                    ui.set_status("Playback engine unavailable — see setup instructions".into())
+                }
+            }
+            continue;
+        }
         let args: Vec<String> = match effect {
             Effect::Engine(command) => command,
+            Effect::LoadPlaylist(_) => unreachable!("handled before command mapping"),
+            Effect::PlayPlaylistIndex(index) => {
+                vec!["set".into(), "playlist-pos".into(), index.to_string()]
+            }
             Effect::Load(path) => vec![
                 "loadfile".into(),
                 player_core::external_path(path)
@@ -449,7 +491,7 @@ fn dispatch(
                     value.to_string()
                 },
             ],
-            Effect::Stop => vec!["stop".into()],
+            Effect::Stop => vec!["stop".into(), "keep-playlist".into()],
             Effect::Quit => {
                 let _ = slint::quit_event_loop();
                 continue;
@@ -504,8 +546,7 @@ fn execute_commands_with_rollback(
     rollback: &[Vec<String>],
     mut execute: impl FnMut(Vec<String>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut accepted = 0;
-    for command in requested {
+    for (accepted, command) in requested.iter().enumerate() {
         if let Err(error) = execute(command.clone()) {
             if accepted == 0 {
                 return Err(error);
@@ -526,7 +567,6 @@ fn execute_commands_with_rollback(
                 None => Err(error),
             };
         }
-        accepted += 1;
     }
     Ok(())
 }
@@ -1602,6 +1642,15 @@ type IntroLookupService = Arc<
 >;
 type IntroSnapshotService = Rc<dyn Fn() -> Option<Snapshot>>;
 type IntroActionDispatchService = Rc<dyn Fn(Action)>;
+
+struct ControlServices {
+    intro_lookup_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>>,
+    intro_lookup: IntroLookupService,
+    intro_snapshot: IntroSnapshotService,
+    intro_action_dispatch: IntroActionDispatchService,
+    audio_export: AudioExportServices,
+}
+
 fn audio_export_format_for_action(action: &str) -> Option<AudioExportFormat> {
     match action {
         "export-audio-wav" => Some(AudioExportFormat::WavPcm16),
@@ -1771,11 +1820,13 @@ fn install_controls_with_intro_snapshot_and_dispatch(
         ui,
         state,
         engine,
-        intro_lookup_cancel,
-        intro_lookup,
-        intro_snapshot,
-        intro_action_dispatch,
-        system_audio_export_services(),
+        ControlServices {
+            intro_lookup_cancel,
+            intro_lookup,
+            intro_snapshot,
+            intro_action_dispatch,
+            audio_export: system_audio_export_services(),
+        },
     )
 }
 
@@ -1783,12 +1834,15 @@ fn install_controls_with_services(
     ui: &PlayerWindow,
     state: &Rc<RefCell<UiState>>,
     engine: &Option<Rc<Engine>>,
-    intro_lookup_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>>,
-    intro_lookup: IntroLookupService,
-    intro_snapshot: IntroSnapshotService,
-    intro_action_dispatch: IntroActionDispatchService,
-    audio_export_services: AudioExportServices,
+    services: ControlServices,
 ) -> Rc<RefCell<Option<PlayerWindow>>> {
+    let ControlServices {
+        intro_lookup_cancel,
+        intro_lookup,
+        intro_snapshot,
+        intro_action_dispatch,
+        audio_export: audio_export_services,
+    } = services;
     let pip_mode = Rc::new(RefCell::new(picture_in_picture::PictureInPictureMode::Main));
     let pip_window = Rc::new(RefCell::new(None));
     let export_active = Arc::new(AtomicBool::new(false));
@@ -2020,10 +2074,14 @@ fn install_controls_with_services(
             "fullscreen" => Action::ToggleFullscreen,
             "quit" => Action::Quit,
             "mute" => Action::ToggleMute,
-            _ => match Action::control(name.as_str(), value as f64) {
-                Some(action) => action,
-                None => return,
-            },
+            _ => {
+                let Some(control) = PlaybackControl::from_ui_action(name.as_str(), value as f64)
+                else {
+                    return;
+                };
+                dispatch_playback_control(&ui, &controller, &playback, control);
+                return;
+            }
         };
         intro_action_dispatch(action);
     });

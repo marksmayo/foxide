@@ -1,5 +1,8 @@
 use player_render::audio_visualization_filter;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
 
 pub const HD_AUDIO_PASSTHROUGH_CODECS: &str = "ac3,eac3,dts,dts-hd,truehd";
 
@@ -24,7 +27,6 @@ pub enum Action {
     ToggleFullscreen,
     Stop,
     Quit,
-    Playback(PlaybackControl),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,6 +51,8 @@ pub enum VideoControl {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Load(PathBuf),
+    LoadPlaylist(Arc<Vec<PathBuf>>),
+    PlayPlaylistIndex(usize),
     Pause(bool),
     Mute(bool),
     Seek(f64),
@@ -381,9 +385,9 @@ impl DiscKind {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct UiState {
-    pub playlist: Vec<PathBuf>,
+    pub playlist: Arc<Vec<PathBuf>>,
     pub loaded: bool,
     pub paused: bool,
     pub muted: bool,
@@ -393,17 +397,47 @@ pub struct UiState {
     pub selected: usize,
     pub playlist_visible: bool,
     pub fullscreen: bool,
-    pub(crate) video_control: Box<VideoControlState>,
+    pub video_control: Box<VideoControlState>,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct VideoControlState {
+pub struct VideoControlState {
     panorama_angles: Option<(f32, f32)>,
 }
 
+fn empty_playlist() -> Arc<Vec<PathBuf>> {
+    static EMPTY: OnceLock<Arc<Vec<PathBuf>>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::new(Vec::new())))
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            playlist: empty_playlist(),
+            loaded: false,
+            paused: false,
+            muted: false,
+            audio_visualization: false,
+            audio_passthrough: false,
+            duration: 0.0,
+            video_control: Box::default(),
+            selected: 0,
+            playlist_visible: false,
+            fullscreen: false,
+        }
+    }
+}
+
 impl Action {
+    /// Route only supported playback controls; video controls stay on their typed path.
+    pub fn control(name: &str, value: f64) -> Option<PlaybackControl> {
+        PlaybackControl::from_ui_action(name, value)
+    }
+}
+
+impl PlaybackControl {
     /// Map only supported desktop controls; no arbitrary engine command input.
-    pub fn control(name: &str, value: f64) -> Option<Self> {
+    pub fn from_ui_action(name: &str, value: f64) -> Option<Self> {
         let control = match name {
             "frame-step" => PlaybackControl::FrameStep(false),
             "frame-back-step" => PlaybackControl::FrameStep(true),
@@ -429,7 +463,7 @@ impl Action {
             }
             _ => return None,
         };
-        Some(Self::Playback(control))
+        Some(control)
     }
 }
 
@@ -571,7 +605,7 @@ impl PlaybackControl {
 
 impl UiState {
     pub fn open_disc(&mut self, kind: DiscKind, device: PathBuf) -> Vec<Effect> {
-        self.playlist = vec![device.clone()];
+        self.playlist = Arc::new(vec![device.clone()]);
         self.selected = 0;
         self.loaded = false;
         let (device_option, protocol) = match kind {
@@ -628,6 +662,14 @@ impl UiState {
         };
     }
 
+    pub fn sync_playlist_position(&mut self, index: usize) -> bool {
+        if index >= self.playlist.len() {
+            return false;
+        }
+        self.selected = index;
+        true
+    }
+
     pub fn sync_audio_passthrough(&mut self, audio_spdif: &str, audio_exclusive: &str) -> bool {
         let enabled = audio_spdif == HD_AUDIO_PASSTHROUGH_CODECS && audio_exclusive == "yes";
         let changed = self.audio_passthrough != enabled;
@@ -643,15 +685,10 @@ impl UiState {
                     return Vec::new();
                 }
                 self.audio_visualization = false;
-                self.playlist = files;
+                self.playlist = Arc::new(files);
                 self.selected = 0;
                 self.loaded = false;
-                self.playlist
-                    .first()
-                    .cloned()
-                    .map(Effect::Load)
-                    .into_iter()
-                    .collect()
+                vec![Effect::LoadPlaylist(self.playlist.clone())]
             }
             Action::TogglePause if self.loaded => vec![Effect::Pause(!self.paused)],
             Action::SetPaused(paused) if self.loaded => {
@@ -712,11 +749,15 @@ impl UiState {
                 vec![Effect::Stop]
             }
             Action::Quit => vec![Effect::Quit],
-            Action::Playback(control) if self.loaded => {
-                control.command().map(Effect::Engine).into_iter().collect()
-            }
             _ => Vec::new(),
         }
+    }
+
+    pub fn dispatch_playback_control(&self, control: PlaybackControl) -> Vec<Effect> {
+        if !self.loaded {
+            return Vec::new();
+        }
+        control.command().map(Effect::Engine).into_iter().collect()
     }
 
     #[cold]
@@ -746,8 +787,7 @@ impl UiState {
     fn select(&mut self, index: usize) -> Vec<Effect> {
         self.audio_visualization = false;
         self.selected = index;
-        self.loaded = false;
-        vec![Effect::Load(self.playlist[index].clone())]
+        vec![Effect::PlayPlaylistIndex(index)]
     }
 
     pub fn dispatch_video_control(&mut self, control: VideoControl) -> Vec<Effect> {
@@ -838,6 +878,36 @@ mod tests {
     }
     use std::path::PathBuf;
 
+    use std::sync::Arc;
+
+    #[test]
+    fn empty_playlist_open_has_no_load_effect_and_shares_empty_storage() {
+        let mut first = UiState::default();
+        let mut second = UiState::default();
+
+        assert!(first.dispatch(Action::Open(Vec::new())).is_empty());
+        assert!(second.dispatch(Action::Open(Vec::new())).is_empty());
+        assert!(Arc::ptr_eq(&first.playlist, &second.playlist));
+    }
+
+    #[test]
+    fn opening_an_empty_selection_does_not_discard_the_active_track() {
+        let mut state = UiState::default();
+        state.dispatch(Action::Open(vec!["playing.flac".into()]));
+        state.confirm_loaded(180.0);
+        state.paused = true;
+
+        assert!(state.dispatch(Action::Open(Vec::new())).is_empty());
+
+        assert_eq!(
+            state.playlist.as_ref(),
+            &[std::path::PathBuf::from("playing.flac")]
+        );
+        assert!(state.loaded);
+        assert!(state.paused);
+        assert_eq!(state.duration, 180.0);
+        assert_eq!(state.selected, 0);
+    }
     #[test]
     fn inactive_visualization_keeps_open_select_and_stop_actions_on_their_normal_path() {
         let first = PathBuf::from("first.flac");
@@ -846,12 +916,12 @@ mod tests {
 
         assert_eq!(
             state.dispatch(Action::Open(vec![first.clone(), second.clone()])),
-            vec![Effect::Load(first)]
+            vec![Effect::LoadPlaylist(Arc::new(vec![first, second.clone()]))]
         );
         state.confirm_loaded(60.0);
         assert_eq!(
             state.dispatch(Action::Select(1)),
-            vec![Effect::Load(second)]
+            vec![Effect::PlayPlaylistIndex(1)]
         );
         state.confirm_loaded(60.0);
         assert_eq!(state.dispatch(Action::Stop), vec![Effect::Stop]);
@@ -898,9 +968,9 @@ mod tests {
     }
 
     #[test]
-    fn navigating_to_another_item_clears_visualization_state_without_engine_work() {
+    fn navigating_to_another_item_clears_visualization_while_engine_switches_playlist_item() {
         let mut state = UiState {
-            playlist: vec!["first.flac".into(), "second.flac".into()],
+            playlist: vec!["first.flac".into(), "second.flac".into()].into(),
             ..UiState::default()
         };
         state.confirm_loaded(12.0);
@@ -909,12 +979,9 @@ mod tests {
             audio_track_id: 1,
         });
 
-        assert_eq!(
-            state.dispatch(Action::Next),
-            [Effect::Load("second.flac".into())]
-        );
+        assert_eq!(state.dispatch(Action::Next), [Effect::PlayPlaylistIndex(1)]);
         assert!(!state.audio_visualization);
-        assert!(!state.loaded);
+        assert!(state.loaded);
     }
 
     #[test]
@@ -942,7 +1009,9 @@ mod tests {
 
         assert_eq!(
             state.dispatch(Action::Open(vec!["replacement.flac".into()])),
-            [Effect::Load("replacement.flac".into())]
+            [Effect::LoadPlaylist(Arc::new(vec![
+                "replacement.flac".into()
+            ]))]
         );
         assert!(!state.audio_visualization);
         assert!(!state.loaded);
@@ -1125,7 +1194,7 @@ mod tests {
 
             let effects = state.open_disc(kind, device.clone());
 
-            assert_eq!(state.playlist, vec![device.clone()]);
+            assert_eq!(state.playlist.as_ref(), &vec![device.clone()]);
             assert_eq!(state.selected, 0);
             assert!(!state.loaded);
             assert_eq!(
