@@ -3,6 +3,7 @@
 use player_core::Command;
 mod state;
 pub mod system_media_controls;
+pub use player_render::audio_visualization_filter;
 pub use state::{
     Action, DiscKind, DiscNavigationAction, Effect, PlaybackControl, UiState, VideoControl,
 };
@@ -24,4 +25,5 @@ pub fn shortcut(key: &str) -> Option<Command> {
     })
 }
 
+#[cfg(all(test, feature = "native-controls"))]
 mod native_control_tests;

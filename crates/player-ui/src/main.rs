@@ -274,6 +274,29 @@ fn update_queue(ui: &PlayerWindow, state: &UiState) {
     ui.set_queue(ModelRc::new(VecModel::from(rows)));
 }
 
+fn dispatch_action(state: &mut UiState, action: Action) -> Vec<Effect> {
+    let clear_visualization = state.audio_visualization
+        && match &action {
+            Action::Open(files) if !files.is_empty() => true,
+            Action::Stop => true,
+            Action::Next => state
+                .selected
+                .checked_add(1)
+                .is_some_and(|next| next < state.playlist.len()),
+            Action::Previous => state.selected > 0,
+            Action::Select(index) => *index < state.playlist.len(),
+            _ => false,
+        };
+    let mut effects = state.dispatch(action);
+    if clear_visualization {
+        effects.insert(
+            0,
+            Effect::Engine(vec!["set".into(), "lavfi-complex".into(), String::new()]),
+        );
+    }
+    effects
+}
+
 fn send_disc_commands(ui: &PlayerWindow, engine: &Option<Rc<Engine>>, effects: Vec<Effect>) {
     for effect in effects {
         let Effect::Engine(args) = effect else {
@@ -338,7 +361,7 @@ fn dispatch(
         _ => None,
     };
     let mut state = state.borrow_mut();
-    let effects = state.dispatch(action);
+    let effects = dispatch_action(&mut state, action);
     if effects
         .iter()
         .any(|effect| matches!(effect, Effect::Load(_) | Effect::Stop))
@@ -357,6 +380,7 @@ fn dispatch(
     ui.set_queue_visible(state.playlist_visible);
     ui.set_fullscreen_mode(state.fullscreen);
     ui.set_loaded(state.loaded);
+    ui.set_audio_visualization(state.audio_visualization);
     ui.set_audio_passthrough(state.audio_passthrough);
     ui.set_cast_available(
         state.loaded
@@ -768,6 +792,66 @@ fn refresh_inner(
         ui.set_diagnostics(format!("Video renderer: shared OpenGL texture\r\nRequested decoder: auto-safe\r\nActive decoder: {}\r\n\r\nHardware decoding does not by itself certify zero-copy.\r\nNative GPU/power acceptance remains platform-specific.\r\n\r\n{}", if snapshot.hwdec.is_empty() { "not active" } else { &snapshot.hwdec }, snapshot.error).into());
     }
     *previous = snapshot.clone();
+}
+
+fn refresh_audio_visualization(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    engine: &Engine,
+    snapshot: &Snapshot,
+) {
+    if !state.borrow().audio_visualization || !snapshot.loaded {
+        return;
+    }
+    let video_selected = snapshot
+        .tracks
+        .iter()
+        .any(|track| track.kind == "video" && track.selected);
+    let audio_track_id = snapshot
+        .tracks
+        .iter()
+        .find(|track| track.kind == "audio" && track.selected)
+        .map(|track| track.id)
+        .filter(|id| *id > 0);
+    if video_selected || audio_track_id.is_none() {
+        let effects = state.borrow_mut().dispatch(Action::SetAudioVisualization {
+            enabled: false,
+            audio_track_id: 0,
+        });
+        for effect in effects {
+            if let Effect::Engine(command) = effect
+                && let Err(error) = engine.command(command)
+            {
+                ui.set_status(error.into());
+            }
+        }
+        ui.set_audio_visualization(false);
+        return;
+    }
+    let filter = player_ui::audio_visualization_filter(audio_track_id.unwrap());
+    if let Err(error) = engine.command(vec!["set".into(), "lavfi-complex".into(), filter]) {
+        ui.set_status(error.into());
+    }
+}
+
+fn audio_visualization_source_changed(previous: &Snapshot, current: &Snapshot) -> bool {
+    fn selected_audio_track_id(snapshot: &Snapshot) -> Option<u32> {
+        snapshot
+            .tracks
+            .iter()
+            .find(|track| track.kind == "audio" && track.selected)
+            .map(|track| track.id)
+            .filter(|id| *id > 0)
+    }
+
+    let video_track_selected = current
+        .tracks
+        .iter()
+        .any(|track| track.kind == "video" && track.selected);
+
+    previous.path != current.path
+        || selected_audio_track_id(previous) != selected_audio_track_id(current)
+        || video_track_selected
 }
 
 fn default_preferences_path() -> Option<PathBuf> {
@@ -1902,6 +1986,30 @@ fn install_controls_with_services(
                 return;
             }
             "volume" => Action::Volume(value as f64),
+            "audio-visualization" if value == 0.0 => Action::SetAudioVisualization {
+                enabled: false,
+                audio_track_id: 0,
+            },
+            "audio-visualization" if value == 1.0 => {
+                let audio_track_id = playback
+                    .as_ref()
+                    .and_then(|engine| engine.snapshot())
+                    .and_then(|snapshot| {
+                        snapshot
+                            .tracks
+                            .iter()
+                            .find(|track| track.kind == "audio" && track.selected)
+                            .map(|track| track.id)
+                    });
+                let Some(audio_track_id) = audio_track_id.filter(|id| *id > 0) else {
+                    ui.set_status("No selected audio track is available to visualize".into());
+                    return;
+                };
+                Action::SetAudioVisualization {
+                    enabled: true,
+                    audio_track_id,
+                }
+            }
             "audio-passthrough" if value == 0.0 || value == 1.0 => {
                 Action::SetAudioPassthrough(value == 1.0)
             }
@@ -2398,7 +2506,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_native_snapshot_ready(move || {
             if let Some(ui) = weak.upgrade() {
                 if let Some(snapshot) = status_source.snapshot() {
-                    if snapshot.path != previous.borrow().path {
+                    let media_changed = snapshot.path != previous.borrow().path;
+                    let visualization_source_changed =
+                        audio_visualization_source_changed(&previous.borrow(), &snapshot);
+                    if media_changed {
                         thumbnails.clear();
                         ui.set_thumbnail_available(false);
                     }
@@ -2410,6 +2521,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Some(&intro_lookup_for_refresh),
                         &mut previous.borrow_mut(),
                     );
+                    if visualization_source_changed {
+                        refresh_audio_visualization(
+                            &ui,
+                            &controller,
+                            status_source.as_ref(),
+                            &snapshot,
+                        );
+                    }
                     if let Some(pip) = snapshot_pip.borrow().as_ref() {
                         copy_picture_in_picture_state(&ui, pip);
                         if !ui.get_loaded() || !ui.get_has_video() {
