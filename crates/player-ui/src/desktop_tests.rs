@@ -1743,6 +1743,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         .into(),
         ..Snapshot::default()
     };
+    let intro_snapshot_service = Rc::new(RefCell::new(intro_snapshot.clone()));
     let mut intro_previous = Snapshot::default();
     let intro_generation = Cell::new(0);
     refresh(
@@ -1757,14 +1758,22 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     let captured_intro_actions = intro_actions.clone();
     let intro_state = controls.clone();
     let intro_window = ui.as_weak();
+    let lookup_snapshot = intro_snapshot_service.clone();
     let _pip_window = install_controls_with_services(
         &ui,
         &controls,
         &None,
         ControlServices {
             intro_lookup_cancel: Rc::new(RefCell::new(None)),
-            intro_lookup: Arc::new(|_, _| Ok(None)),
-            intro_snapshot: Rc::new(move || Some(intro_snapshot.clone())),
+            intro_lookup: Arc::new(|_, _| {
+                Ok(Some(player_services::IntroSegment {
+                    start_seconds: 2.5,
+                    end_seconds: 15.0,
+                    confidence: Some(0.95),
+                    submission_count: Some(8),
+                }))
+            }),
+            intro_snapshot: Rc::new(move || Some(lookup_snapshot.borrow().clone())),
             intro_action_dispatch: Rc::new(move |action: Action| {
                 captured_intro_actions.borrow_mut().push(action.clone());
                 if let Some(ui) = intro_window.upgrade() {
@@ -1780,6 +1789,57 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         &[Action::SeekAbsolute(12.0)],
         "the visible Skip intro action seeks to the end of the marked chapter"
     );
+
+    let online_intro_snapshot = Snapshot {
+        path: intro_snapshot.path.clone(),
+        imdb_id: "tt0903747".into(),
+        season: "1".into(),
+        episode: "2".into(),
+        loaded: true,
+        position: 5.0,
+        duration: 60.0,
+        ..Snapshot::default()
+    };
+    *intro_snapshot_service.borrow_mut() = online_intro_snapshot.clone();
+    refresh(
+        &ui,
+        &controls,
+        &intro_generation,
+        &online_intro_snapshot,
+        &mut intro_previous,
+    );
+    assert!(!ui.get_skip_intro_available());
+    ui.invoke_action("lookup-intro".into(), 0.0);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while ui.get_introdb_status() != "Intro markers found" && std::time::Instant::now() < deadline {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+    assert_eq!(ui.get_introdb_status(), "Intro markers found");
+    assert!(ui.get_skip_intro_available());
+    assert_eq!(ui.get_online_intro_end(), 15.0);
+    ui.invoke_action("skip-intro".into(), 0.0);
+    assert_eq!(
+        &*intro_actions.borrow(),
+        &[Action::SeekAbsolute(12.0), Action::SeekAbsolute(15.0)],
+        "an active online marker exposes Skip intro and seeks to its returned end"
+    );
+
+    let after_intro_snapshot = Snapshot {
+        position: 15.0,
+        ..online_intro_snapshot
+    };
+    *intro_snapshot_service.borrow_mut() = after_intro_snapshot.clone();
+    refresh(
+        &ui,
+        &controls,
+        &intro_generation,
+        &after_intro_snapshot,
+        &mut intro_previous,
+    );
+    assert!(!ui.get_skip_intro_available());
+
     controls.borrow_mut().playlist = Arc::new(Vec::new());
     controls.borrow_mut().loaded = false;
     ui.set_loaded(false);
