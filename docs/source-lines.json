@@ -1,6 +1,6 @@
 {
   "TOML": {
-    "lines": 248,
+    "lines": 253,
     "files": 9,
     "color": "9c4221"
   },
@@ -10,12 +10,12 @@
     "color": "000080"
   },
   "Rust": {
-    "lines": 27920,
-    "files": 94,
+    "lines": 31700,
+    "files": 96,
     "color": "dea584"
   },
   "Slint": {
-    "lines": 736,
+    "lines": 783,
     "files": 1,
     "color": "7c3aed"
   },
@@ -30,7 +30,7 @@
     "color": "3776ab"
   },
   "YAML": {
-    "lines": 1543,
+    "lines": 1623,
     "files": 17,
     "color": "cb171e"
   }
