@@ -159,6 +159,8 @@ jobs:
           $env:FOXIDE_LIBMPV = $env:FOXIDE_RELEASE_TEST_DLL
           cargo test -p player-render --features system-media-integration --test audio_export --locked native_audio_export -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Packaged playback runtime audio export acceptance failed' }
+          cargo test -p player-ui --features desktop --bin foxide-desktop --locked packaged_runtime_audio_export_menu_preserves_existing_destination -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged-runtime audio export UI acceptance failed' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-release-package

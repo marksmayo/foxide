@@ -2508,6 +2508,139 @@ fn invalid_selection_keeps_the_visualization_filter_active() {
     assert_eq!(state.selected, 0);
 }
 
+#[test]
+#[ignore = "requires the packaged libmpv runtime; run from the Windows release workflow"]
+fn packaged_runtime_audio_export_menu_preserves_existing_destination() {
+    assert!(
+        std::env::var_os("FOXIDE_LIBMPV").is_some_and(|path| PathBuf::from(path).is_file()),
+        "the packaged runtime path must be supplied"
+    );
+
+    let rendered_windows = Rc::new(RefCell::new(Vec::new()));
+    let (event_sender, event_receiver) = std::sync::mpsc::channel();
+    slint::platform::set_platform(Box::new(TestPlatform(rendered_windows, event_sender)))
+        .expect("install the software Slint test platform");
+    let ui = PlayerWindow::new().expect("create the software player window");
+
+    let scratch = std::env::temp_dir().join(format!(
+        "foxide-packaged-audio-export-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&scratch).unwrap();
+    let source = scratch.join("source.wav");
+    let destination = scratch.join("saved.wav");
+
+    let sample_rate = 44_100_u32;
+    let samples = sample_rate;
+    let data_len = samples * 2;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&16_u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for index in 0..samples {
+        let sample = (((index % 100) as i32 - 50) * 300) as i16;
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    std::fs::write(&source, wav).unwrap();
+
+    let selected_destination = destination.clone();
+    let export_entered = Arc::new(std::sync::Barrier::new(2));
+    let export_release = Arc::new(std::sync::Barrier::new(2));
+    let export_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let worker_entered = export_entered.clone();
+    let worker_release = export_release.clone();
+    let worker_calls = export_calls.clone();
+    let audio_export = AudioExportServices {
+        choose_destination: Arc::new(move |name, extension| {
+            assert_eq!(name, "source");
+            assert_eq!(extension, "wav");
+            Some(selected_destination.clone())
+        }),
+        export: Arc::new(move |source, destination, format, cancel| {
+            assert_eq!(format, AudioExportFormat::WavPcm16);
+            if worker_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                worker_entered.wait();
+                worker_release.wait();
+            }
+            player_render::export_audio_with_cancel(&source, &destination, format, &cancel)
+        }),
+    };
+    let controls = Rc::new(RefCell::new(UiState::default()));
+    {
+        let mut state = controls.borrow_mut();
+        state.playlist = vec![source].into();
+        state.selected = 0;
+        state.confirm_loaded(1.0);
+    }
+    ui.set_loaded(true);
+    let _pip_window = install_controls_with_services(
+        &ui,
+        &controls,
+        &None,
+        ControlServices {
+            intro_lookup_cancel: Rc::new(RefCell::new(None)),
+            intro_lookup: Arc::new(|_, _| Ok(None)),
+            intro_snapshot: Rc::new(|| None),
+            intro_action_dispatch: Rc::new(|_| {}),
+            audio_export,
+        },
+    );
+
+    let wait_for_status = |expected: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while ui.get_status() != expected && std::time::Instant::now() < deadline {
+            if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+                event();
+            }
+        }
+        assert_eq!(ui.get_status(), expected);
+        assert!(!ui.get_audio_exporting());
+    };
+
+    ui.invoke_action("export-audio-wav".into(), 0.0);
+    export_entered.wait();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ui.get_audio_exporting() && std::time::Instant::now() < deadline {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+    assert!(ui.get_audio_exporting());
+    ui.invoke_action("cancel-audio-export".into(), 0.0);
+    assert_eq!(ui.get_status(), "Cancelling audio export…");
+    export_release.wait();
+    wait_for_status("Audio export cancelled");
+    assert!(!destination.exists());
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 1);
+
+    ui.invoke_action("export-audio-wav".into(), 0.0);
+    wait_for_status("Audio export saved: saved.wav");
+    let first_export = std::fs::read(&destination).unwrap();
+    assert!(first_export.starts_with(b"RIFF"));
+    assert!(first_export.len() > 44);
+
+    let sentinel = b"keep the original destination";
+    std::fs::write(&destination, sentinel).unwrap();
+    ui.invoke_action("export-audio-wav".into(), 0.0);
+    wait_for_status("The export destination already exists; choose another file");
+    assert_eq!(std::fs::read(&destination).unwrap(), sentinel);
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 2);
+    std::fs::remove_dir_all(scratch).unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 #[ignore = "requires a Windows user session with Global System Media Transport Controls"]
