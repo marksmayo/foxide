@@ -2293,13 +2293,11 @@ mod snapshot_allocation_tests {
             .expect("workflow must provide the first short audio fixture");
         let second = std::env::var("FOXIDE_GAPLESS_SECOND")
             .expect("workflow must provide the second short audio fixture");
+        let capture = std::env::var("FOXIDE_GAPLESS_CAPTURE")
+            .expect("workflow must provide a PCM capture path");
         let second_path = second.clone();
-        let engine = Engine::new().expect("libmpv must be available");
-        for (name, value) in [("vo", "null"), ("ao", "null"), ("pause", "no")] {
-            engine
-                .command(vec!["set".into(), name.into(), value.into()])
-                .unwrap();
-        }
+        let engine = Engine::new_audio_capture(std::path::Path::new(&capture))
+            .expect("libmpv must initialize the PCM capture output");
         engine.ready.store(true, Ordering::Release);
         engine
             .command(vec!["loadfile".into(), first, "replace".into()])
