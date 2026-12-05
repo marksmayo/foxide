@@ -2401,6 +2401,17 @@ fn copy_picture_in_picture_state(source: &PlayerWindow, target: &PlayerWindow) {
     target.set_status(source.get_status());
 }
 
+fn sync_picture_in_picture_state(
+    source: &PlayerWindow,
+    target: &PlayerWindow,
+    media_changed: bool,
+) {
+    copy_picture_in_picture_state(source, target);
+    if media_changed || !source.get_loaded() || !source.get_has_video() {
+        target.set_video_frame(slint::Image::default());
+    }
+}
+
 fn publish_frame_to_picture_in_picture(
     frame: slint::Image,
     pip_slot: &Rc<RefCell<Option<PlayerWindow>>>,
@@ -2671,10 +2682,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                     if let Some(pip) = snapshot_pip.borrow().as_ref() {
-                        copy_picture_in_picture_state(&ui, pip);
-                        if !ui.get_loaded() || !ui.get_has_video() {
-                            pip.set_video_frame(slint::Image::default());
-                        }
+                        sync_picture_in_picture_state(&ui, pip, media_changed);
                     }
                     if monitor_for_refresh
                         .borrow()

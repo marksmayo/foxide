@@ -622,6 +622,13 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         pip_window.borrow().as_ref().unwrap().get_video_frame(),
         next_frame
     );
+    sync_picture_in_picture_state(&ui, pip_window.borrow().as_ref().unwrap(), true);
+    let cleared_frame = pip_window.borrow().as_ref().unwrap().get_video_frame();
+    assert_eq!(
+        (cleared_frame.size().width, cleared_frame.size().height),
+        (0, 0),
+        "changing playback must clear the old video frame until the new media renders"
+    );
     ui.invoke_action("picture-in-picture".into(), 0.0);
     assert!(!ui.get_pip_active());
     assert!(
