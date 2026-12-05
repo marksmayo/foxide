@@ -427,11 +427,7 @@ fn dispatch(
             return;
         };
         let result = match engine {
-            Some(engine) => {
-                execute_commands_with_rollback(&requested_commands, &rollback_commands, |args| {
-                    engine.command(args)
-                })
-            }
+            Some(engine) => engine.command_transaction(requested_commands, rollback_commands),
             None => Err("Playback engine unavailable — see setup instructions".into()),
         };
         if let Err(error) = result {
@@ -540,36 +536,6 @@ fn audio_passthrough_commands_from_effects(effects: &[Effect]) -> Option<Vec<Vec
         })
         .collect::<Vec<_>>();
     (commands.len() == 2).then_some(commands)
-}
-
-fn execute_commands_with_rollback(
-    requested: &[Vec<String>],
-    rollback: &[Vec<String>],
-    mut execute: impl FnMut(Vec<String>) -> Result<(), String>,
-) -> Result<(), String> {
-    for (accepted, command) in requested.iter().enumerate() {
-        if let Err(error) = execute(command.clone()) {
-            if accepted == 0 {
-                return Err(error);
-            }
-
-            let mut rollback_error = None;
-            for command in rollback {
-                if let Err(error) = execute(command.clone())
-                    && rollback_error.is_none()
-                {
-                    rollback_error = Some(error);
-                }
-            }
-            return match rollback_error {
-                Some(rollback_error) => Err(format!(
-                    "{error}; failed to restore the previous audio passthrough settings: {rollback_error}"
-                )),
-                None => Err(error),
-            };
-        }
-    }
-    Ok(())
 }
 
 fn open_dialog(weak: slint::Weak<PlayerWindow>, subtitle: bool) {

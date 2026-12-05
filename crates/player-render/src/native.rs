@@ -1281,8 +1281,42 @@ fn same_path(left: &Path, right: &Path) -> bool {
 
 enum Request {
     Command(Vec<String>),
+    CommandTransaction {
+        requested: Vec<Vec<String>>,
+        rollback: Vec<Vec<String>>,
+    },
     Playlist(Arc<Vec<PathBuf>>),
     Shaders(Vec<player_services::ShaderFile>),
+}
+
+fn execute_command_transaction(
+    requested: &[Vec<String>],
+    rollback: &[Vec<String>],
+    mut send: impl FnMut(&[String]) -> Result<(), String>,
+) -> Result<(), String> {
+    for (accepted, command) in requested.iter().enumerate() {
+        if let Err(error) = send(command) {
+            if accepted == 0 {
+                return Err(error);
+            }
+
+            let mut rollback_error = None;
+            for command in rollback {
+                if let Err(error) = send(command)
+                    && rollback_error.is_none()
+                {
+                    rollback_error = Some(error);
+                }
+            }
+            return match rollback_error {
+                Some(rollback_error) => Err(format!(
+                    "{error}; failed to restore the previous audio passthrough settings: {rollback_error}"
+                )),
+                None => Err(error),
+            };
+        }
+    }
+    Ok(())
 }
 
 type SnapshotNotifier = Arc<dyn Fn() + Send + Sync>;
@@ -1414,6 +1448,19 @@ impl Engine {
                                 }
                             }
                             tracks = Arc::from([]);
+                        }
+                        Ok(Request::CommandTransaction {
+                            requested,
+                            rollback,
+                        }) => {
+                            command_error.clear();
+                            if let Err(error) =
+                                execute_command_transaction(&requested, &rollback, |args| {
+                                    client.send(args)
+                                })
+                            {
+                                command_error = error;
+                            }
                         }
                         Ok(Request::Playlist(paths)) => {
                             file_loaded = false;
@@ -1607,6 +1654,23 @@ impl Engine {
             .try_send(Request::Command(args))
             .map_err(|e| format!("Player is busy: {e}"))
     }
+    /// Enqueue related settings as one worker request and restore prior settings if a later
+    /// native command is rejected. The failure is reported in the next engine snapshot.
+    pub fn command_transaction(
+        &self,
+        requested: Vec<Vec<String>>,
+        rollback: Vec<Vec<String>>,
+    ) -> Result<(), String> {
+        if requested.is_empty() {
+            return Ok(());
+        }
+        self.sender
+            .try_send(Request::CommandTransaction {
+                requested,
+                rollback,
+            })
+            .map_err(|e| format!("Player is busy: {e}"))
+    }
     /// Replace the playback queue with a playlist in one bounded worker request.
     pub fn load_playlist(&self, paths: Arc<Vec<PathBuf>>) -> Result<(), String> {
         enqueue_playlist(&self.sender, paths)
@@ -1701,6 +1765,64 @@ mod snapshot_allocation_tests {
         thread,
         time::Duration,
     };
+
+    #[test]
+    fn command_transaction_restores_both_settings_after_native_command_failure() {
+        let requested = vec![
+            vec!["set".into(), "audio-spdif".into(), "ac3,eac3,dts".into()],
+            vec!["set".into(), "audio-exclusive".into(), "yes".into()],
+        ];
+        let rollback = vec![
+            vec!["set".into(), "audio-spdif".into(), "no".into()],
+            vec!["set".into(), "audio-exclusive".into(), "no".into()],
+        ];
+        let mut sent = Vec::new();
+
+        let result = execute_command_transaction(&requested, &rollback, |command| {
+            sent.push(command.to_vec());
+            if sent.len() == 2 {
+                Err("exclusive audio was rejected".into())
+            } else {
+                Ok(())
+            }
+        });
+
+        assert_eq!(result, Err("exclusive audio was rejected".into()));
+        assert_eq!(
+            sent,
+            [
+                requested[0].clone(),
+                requested[1].clone(),
+                rollback[0].clone(),
+                rollback[1].clone(),
+            ]
+        );
+    }
+
+    #[test]
+    fn command_transaction_reports_restore_failure_after_attempting_all_restore_commands() {
+        let requested = vec![vec!["set".into(), "first".into(), "new".into()]; 2];
+        let rollback = vec![
+            vec!["set".into(), "first".into(), "old".into()],
+            vec!["set".into(), "second".into(), "old".into()],
+        ];
+        let mut sent = Vec::new();
+
+        let result = execute_command_transaction(&requested, &rollback, |command| {
+            sent.push(command.to_vec());
+            match sent.len() {
+                2 => Err("requested setting failed".into()),
+                3 => Err("first restore failed".into()),
+                _ => Ok(()),
+            }
+        });
+
+        assert_eq!(
+            result,
+            Err("requested setting failed; failed to restore the previous audio passthrough settings: first restore failed".into())
+        );
+        assert_eq!(sent.len(), 4, "every restore command should be attempted");
+    }
 
     #[test]
     fn engine_shutdown_waits_for_the_worker_to_finish() {
@@ -2597,6 +2719,42 @@ mod snapshot_allocation_tests {
             .command(vec!["set".into(), "audio-exclusive".into(), "no".into()])
             .unwrap();
         wait_for_settings("no", "no");
+        engine
+            .command_transaction(
+                vec![
+                    vec!["set".into(), "audio-spdif".into(), CODECS.into()],
+                    vec!["set".into(), "audio-exclusive".into(), "invalid".into()],
+                ],
+                vec![
+                    vec!["set".into(), "audio-spdif".into(), "no".into()],
+                    vec!["set".into(), "audio-exclusive".into(), "no".into()],
+                ],
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let failure = loop {
+            let snapshot = engine.snapshot().unwrap_or_default();
+            if !snapshot.command_error.is_empty() {
+                break snapshot;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "libmpv did not report the rejected setting"
+            );
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(
+            failure.audio_spdif, "no",
+            "first setting was not rolled back"
+        );
+        assert_eq!(
+            failure.audio_exclusive, "no",
+            "prior setting was not restored"
+        );
+        assert!(
+            !failure.command_error.is_empty(),
+            "Native command failure should be available for diagnostics"
+        );
         engine.command(vec!["stop".into()]).unwrap();
     }
 }
