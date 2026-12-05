@@ -743,6 +743,14 @@ fn refresh_inner(
         state.muted = snapshot.muted;
         ui.set_loaded(true);
         ui.set_paused(snapshot.paused);
+        // Pausing or resuming the player does the same on the receiver it is casting to.
+        if previous.loaded
+            && snapshot.paused != previous.paused
+            && ui.get_cast_active()
+            && ui.get_cast_paused() != snapshot.paused
+        {
+            ui.invoke_cast_control(if snapshot.paused { "pause" } else { "play" }.into());
+        }
         if !previous.loaded || snapshot.title != previous.title {
             ui.set_media_title(snapshot.title.clone().into());
         }
@@ -1333,7 +1341,89 @@ fn install_cast_with_preferences(
         preferences,
         preferences_path,
         player_cast::discover_receivers,
+        player_cast::inspect_receiver_certificate,
     );
+}
+
+type CastInspect = Arc<
+    dyn Fn(std::net::SocketAddr, std::time::Duration) -> std::io::Result<CertificatePin>
+        + Send
+        + Sync,
+>;
+
+fn remembered_cast_fingerprint(preferences: &Preferences, endpoint: &str) -> Option<String> {
+    preferences
+        .cast_receivers()
+        .iter()
+        .find(|receiver| receiver.endpoint() == endpoint)
+        .map(|receiver| receiver.fingerprint().to_owned())
+}
+
+/// Reads the certificate of the receiver in the endpoint field without sending a Cast command.
+///
+/// An automatic check (made when a receiver is chosen) accepts the observed certificate for
+/// this session unless it differs from the one `remembered` for that receiver, which blocks
+/// casting until the user pairs again. A manual check always shows the observed certificate.
+fn begin_cast_inspection(
+    ui: &PlayerWindow,
+    inspect: &CastInspect,
+    generation: &Arc<std::sync::atomic::AtomicU64>,
+    remembered: Option<String>,
+    automatic: bool,
+) {
+    use std::sync::atomic::Ordering;
+    let endpoint = ui.get_cast_endpoint();
+    let Ok(address) = parse_cast_address(&endpoint) else {
+        ui.set_cast_details(true);
+        ui.set_cast_status(
+            "Enter a literal local receiver address and port, such as 192.168.1.20:8009".into(),
+        );
+        return;
+    };
+    let name = match ui.get_cast_name().trim() {
+        "" => endpoint.to_string(),
+        name => name.to_owned(),
+    };
+    let current = generation.fetch_add(1, Ordering::SeqCst) + 1;
+    ui.set_cast_inspecting(true);
+    ui.set_cast_status(format!("Checking {name}…").into());
+    let (window, inspect, generation) = (ui.as_weak(), inspect.clone(), generation.clone());
+    std::thread::spawn(move || {
+        let result = inspect(address, std::time::Duration::from_secs(8));
+        let _ = window.upgrade_in_event_loop(move |ui| {
+            // A later check, or a different receiver, has replaced this one.
+            if generation.load(Ordering::SeqCst) != current || ui.get_cast_endpoint() != endpoint {
+                return;
+            }
+            ui.set_cast_inspecting(false);
+            let Ok(pin) = result else {
+                ui.set_cast_details(true);
+                ui.set_cast_status(format!("Could not check the certificate of {name}. It may be switched off or unreachable; nothing was trusted.").into());
+                return;
+            };
+            let observed = pin.to_string();
+            let changed = automatic
+                && remembered.is_some_and(|saved| {
+                    saved
+                        .parse::<CertificatePin>()
+                        .map(|pin| pin.to_string())
+                        .ok()
+                        .as_ref()
+                        != Some(&observed)
+                });
+            if changed {
+                ui.set_cast_details(true);
+                ui.set_cast_status(format!("The certificate of {name} has changed since you remembered it, so casting to it is blocked. If you trust this device, check its certificate below and remember it again.").into());
+                return;
+            }
+            ui.set_cast_fingerprint(observed.into());
+            ui.set_cast_status(if automatic {
+                format!("Ready to cast to {name}.").into()
+            } else {
+                "Certificate observed. Review the fingerprint, then start casting to trust this receiver for this session.".into()
+            });
+        });
+    });
 }
 
 fn install_cast_with_discovery(
@@ -1345,24 +1435,32 @@ fn install_cast_with_discovery(
     + Send
     + Sync
     + 'static,
+    inspect: impl Fn(std::net::SocketAddr, std::time::Duration) -> std::io::Result<CertificatePin>
+    + Send
+    + Sync
+    + 'static,
 ) {
+    let inspect: CastInspect = Arc::new(inspect);
+    let inspection = Arc::new(std::sync::atomic::AtomicU64::new(0));
     ui.set_cast_paired_receivers(ModelRc::new(VecModel::from(cast_receiver_rows(
         &preferences.borrow(),
     ))));
-    let weak = ui.as_weak();
+    let (weak, select_preferences, select_inspect, select_inspection) = (
+        ui.as_weak(),
+        preferences.clone(),
+        inspect.clone(),
+        inspection.clone(),
+    );
     ui.on_cast_select(move |name, endpoint, fingerprint| {
-        if let Some(ui) = weak.upgrade() {
-            ui.set_cast_name(name);
-            ui.set_cast_endpoint(endpoint);
-            ui.set_cast_fingerprint(fingerprint.clone());
-            ui.set_cast_status(
-                if fingerprint.is_empty() {
-                    "Receiver selected. Inspect its certificate and review the fingerprint before casting.".into()
-                } else {
-                    "Remembered receiver selected. Its saved fingerprint is required for casting; inspect again if you need to re-pair.".into()
-                },
-            );
-        }
+        let Some(ui) = weak.upgrade() else { return };
+        // A receiver found on the network may already be remembered under the same address.
+        let remembered = Some(fingerprint.to_string())
+            .filter(|fingerprint| !fingerprint.is_empty())
+            .or_else(|| remembered_cast_fingerprint(&select_preferences.borrow(), &endpoint));
+        ui.set_cast_name(name);
+        ui.set_cast_endpoint(endpoint);
+        ui.set_cast_fingerprint(remembered.clone().unwrap_or_default().into());
+        begin_cast_inspection(&ui, &select_inspect, &select_inspection, remembered, true);
     });
     let active: Arc<std::sync::Mutex<Option<CastController>>> =
         Arc::new(std::sync::Mutex::new(None));
@@ -1400,7 +1498,8 @@ fn install_cast_with_discovery(
             Ok(pin) => pin,
             Err(_) => {
                 ui.set_cast_status(
-                    "Enter a previously inspected 64 digit SHA-256 certificate fingerprint".into(),
+                    "Choose a receiver first, or enter its 64 digit SHA-256 certificate fingerprint"
+                        .into(),
                 );
                 return;
             }
@@ -1475,32 +1574,8 @@ fn install_cast_with_discovery(
     let weak = ui.as_weak();
     ui.on_cast_inspect(move |endpoint| {
         let Some(ui) = weak.upgrade() else { return };
-        let address = match parse_cast_address(&endpoint) {
-            Ok(address) => address,
-            Err(()) => {
-                ui.set_cast_status("Enter a literal local receiver address and port before inspecting.".into());
-                return;
-            }
-        };
-        ui.set_cast_inspecting(true);
-        ui.set_cast_status("Inspecting the receiver certificate; this sends no Cast command…".into());
-        let window = weak.clone();
-        std::thread::spawn(move || {
-            let result = player_cast::inspect_receiver_certificate(
-                address,
-                std::time::Duration::from_secs(8),
-            );
-            let _ = window.upgrade_in_event_loop(move |ui| {
-                ui.set_cast_inspecting(false);
-                match result {
-                    Ok(pin) => {
-                        ui.set_cast_fingerprint(pin.to_string().into());
-                        ui.set_cast_status("Certificate observed. Review the fingerprint, then explicitly start casting to trust this receiver for this session.".into());
-                    }
-                    Err(_) => ui.set_cast_status("Certificate inspection failed or timed out; no receiver was trusted.".into()),
-                }
-            });
-        });
+        ui.set_cast_endpoint(endpoint);
+        begin_cast_inspection(&ui, &inspect, &inspection, None, false);
     });
     let (weak, discover) = (ui.as_weak(), Arc::new(discover));
     ui.on_cast_discover(move || {
@@ -1509,13 +1584,13 @@ fn install_cast_with_discovery(
             return;
         }
         ui.set_cast_discovering(true);
-        ui.set_cast_receivers(ModelRc::new(VecModel::from(Vec::<CastReceiverRow>::new())));
-        ui.set_cast_status("Searching the local network for Cast receivers for up to five seconds…".into());
         let (window, discover) = (weak.clone(), discover.clone());
         std::thread::spawn(move || {
             let result = discover(std::time::Duration::from_secs(5));
             let _ = window.upgrade_in_event_loop(move |ui| {
                 ui.set_cast_discovering(false);
+                // Do not talk over a session or a receiver the user is already working with.
+                let idle = !ui.get_cast_active() && !ui.get_cast_inspecting();
                 match result {
                     Ok(receivers) => {
                         let rows = receivers
@@ -1527,16 +1602,21 @@ fn install_cast_with_discovery(
                             })
                             .collect::<Vec<_>>();
                         ui.set_cast_receivers(ModelRc::new(VecModel::from(rows)));
-                        let count = receivers.len();
-                        ui.set_cast_status(
-                            if count == 0 {
-                                "No local Cast receivers found. You can enter an address manually.".into()
-                            } else {
-                                format!("Found {count} local receiver(s). Select one, inspect its certificate, then review the fingerprint before casting.").into()
-                            },
-                        );
+                        if !idle {
+                            return;
+                        }
+                        if receivers.is_empty() {
+                            ui.set_cast_details(true);
+                            ui.set_cast_status("No Cast receivers found. Check that the receiver is on and on this network, or enter its address manually.".into());
+                        } else if ui.get_cast_endpoint().is_empty() {
+                            ui.set_cast_status("Choose a receiver to cast to.".into());
+                        }
                     }
-                    Err(_) => ui.set_cast_status("Receiver discovery is unavailable on this network. You can enter a local address manually.".into()),
+                    Err(_) if idle => {
+                        ui.set_cast_details(true);
+                        ui.set_cast_status("Receiver discovery is unavailable on this network. You can enter a local address manually.".into());
+                    }
+                    Err(_) => {}
                 }
             });
         });

@@ -149,7 +149,8 @@ export component PlayerWindow inherits Window {
     callback webdav-open(string);
     in-out property <string> cast-endpoint;
     in-out property <string> cast-fingerprint;
-    in-out property <string> cast-status: "Enter a local receiver, inspect its certificate, then review the fingerprint before casting.";
+    in-out property <string> cast-status: "Choose a receiver to cast to.";
+    in-out property <bool> cast-details: false;
     in-out property <bool> cast-inspecting: false;
     in-out property <bool> cast-discovering: false;
     in-out property <[CastReceiverRow]> cast-receivers;
@@ -333,7 +334,7 @@ export component PlayerWindow inherits Window {
             MenuItem { title: "Next item"; enabled: root.queue-count > 0; activated => { root.action("next", 0); } }
         }
         Menu { title: "Cast";
-            MenuItem { title: "Cast to a receiver…"; activated => { root.panel = "cast"; } }
+            MenuItem { title: "Cast to a receiver…"; activated => { root.panel = "cast"; root.cast-discover(); } }
             MenuItem { title: "Pause casting"; enabled: root.cast-active && !root.cast-paused; activated => { root.cast-control("pause"); } }
             MenuItem { title: "Resume casting"; enabled: root.cast-active && root.cast-paused; activated => { root.cast-control("play"); } }
             MenuItem { title: "Seek back 10 seconds"; enabled: root.cast-active; activated => { root.cast-control("seek-back"); } }
@@ -641,33 +642,31 @@ export component PlayerWindow inherits Window {
                     Text { text: "Updates download in the background. Foxide asks before installing and restarting."; color: Appearance.muted; wrap: word-wrap; font-size: 12px; }
                 }
                 if (root.panel == "cast"): ScrollView { height: min(root.height - 110px, 560px);
-                    VerticalLayout { spacing: 12px;
-                    LineEdit { text <=> root.cast-endpoint; placeholder-text: "192.168.x.x:8009"; }
-                    ToolButton { label: root.cast-discovering ? "Searching local network…" : "Find local receivers"; width: 190px; available: !root.cast-discovering; clicked => { root.cast-discover(); } }
-                    ScrollView { visible: root.cast-receivers.length > 0; height: 48px;
-                        VerticalLayout { spacing: 4px;
-                            for receiver in root.cast-receivers: ToolButton { label: receiver.name + " · " + receiver.endpoint; description: "Select " + receiver.name; width: 460px; clicked => { root.cast-select(receiver.name, receiver.endpoint, receiver.fingerprint); } }
-                        }
+                    VerticalLayout { spacing: 10px; alignment: start;
+                    HorizontalLayout { spacing: 10px;
+                        Text { text: root.cast-discovering ? "Searching your network…" : root.cast-receivers.length == 0 ? "No receivers found" : "Choose a receiver"; color: Appearance.secondary; vertical-alignment: center; }
+                        ToolButton { label: "Search again"; description: "Search the local network for receivers again"; width: 120px; available: !root.cast-discovering; clicked => { root.cast-discover(); } }
                     }
-                    ScrollView { visible: root.cast-paired-receivers.length > 0; height: 48px;
-                        VerticalLayout { spacing: 4px;
-                            for receiver in root.cast-paired-receivers: ToolButton { label: receiver.name + " · " + receiver.endpoint; description: "Use remembered receiver " + receiver.name; width: 460px; clicked => { root.cast-select(receiver.name, receiver.endpoint, receiver.fingerprint); } }
-                        }
-                    }
-                    LineEdit { text <=> root.cast-name; placeholder-text: "Optional receiver name"; }
-                    ToolButton { label: root.cast-inspecting ? "Inspecting receiver…" : "Inspect receiver certificate"; width: 210px; available: !root.cast-inspecting; clicked => { root.cast-inspect(root.cast-endpoint); } }
-                    LineEdit { text <=> root.cast-fingerprint; placeholder-text: "SHA-256 certificate fingerprint"; }
+                    for receiver in root.cast-receivers: ToolButton { label: receiver.name; description: "Select " + receiver.name + " at " + receiver.endpoint; width: 460px; selected: receiver.endpoint == root.cast-endpoint; clicked => { root.cast-select(receiver.name, receiver.endpoint, receiver.fingerprint); } }
+                    if (root.cast-paired-receivers.length > 0): Text { text: "Remembered receivers"; color: Appearance.muted; font-size: 12px; }
+                    for receiver in root.cast-paired-receivers: ToolButton { label: receiver.name; description: "Use remembered receiver " + receiver.name + " at " + receiver.endpoint; width: 460px; selected: receiver.endpoint == root.cast-endpoint; clicked => { root.cast-select(receiver.name, receiver.endpoint, receiver.fingerprint); } }
                     Text { text: root.cast-status; color: Appearance.secondary; wrap: word-wrap; }
-                    ToolButton { label: "Cast current media"; width: 150px; primary: true; available: root.cast-available && !root.cast-active; clicked => { root.cast-connect(root.cast-endpoint, root.cast-fingerprint); } }
-                    ToolButton { label: root.cast-paused ? "Resume casting" : "Pause casting"; width: 150px; available: root.cast-active; clicked => { root.cast-control(root.cast-paused ? "play" : "pause"); } }
-                    HorizontalLayout {
-                        ToolButton { label: "−10 s"; width: 90px; available: root.cast-active; clicked => { root.cast-control("seek-back"); } }
-                        ToolButton { label: "+10 s"; width: 90px; available: root.cast-active; clicked => { root.cast-control("seek-forward"); } }
+                    if (!root.cast-available && !root.cast-active): Text { text: "Open a local media file to cast it."; color: Appearance.muted; font-size: 12px; wrap: word-wrap; }
+                    HorizontalLayout { spacing: 8px; alignment: start;
+                        ToolButton { label: "Cast current media"; width: 170px; primary: true; available: root.cast-available && !root.cast-active && !root.cast-inspecting && root.cast-fingerprint != ""; clicked => { root.cast-connect(root.cast-endpoint, root.cast-fingerprint); } }
+                        ToolButton { label: root.cast-paused ? "Resume casting" : "Pause casting"; width: 150px; available: root.cast-active; clicked => { root.cast-control(root.cast-paused ? "play" : "pause"); } }
+                        ToolButton { label: "Stop casting"; width: 120px; available: root.cast-active; clicked => { root.cast-control("stop"); } }
                     }
-                    ToolButton { label: "Stop casting"; width: 120px; available: root.cast-active; clicked => { root.cast-control("stop"); } }
-                    HorizontalLayout {
-                        ToolButton { label: "Remember receiver"; width: 160px; available: root.cast-endpoint != ""; clicked => { root.cast-remember(root.cast-name, root.cast-endpoint, root.cast-fingerprint); } }
-                        ToolButton { label: "Forget selected"; width: 150px; available: root.cast-endpoint != ""; clicked => { root.cast-forget(root.cast-endpoint); } }
+                    ToolButton { label: (root.cast-details ? "Hide" : "Show") + " manual address and certificate"; width: 300px; clicked => { root.cast-details = !root.cast-details; } }
+                    if (root.cast-details): VerticalLayout { spacing: 10px;
+                        LineEdit { text <=> root.cast-endpoint; placeholder-text: "192.168.x.x:8009"; }
+                        LineEdit { text <=> root.cast-name; placeholder-text: "Optional receiver name"; }
+                        ToolButton { label: root.cast-inspecting ? "Checking certificate…" : "Check receiver certificate"; width: 210px; available: !root.cast-inspecting; clicked => { root.cast-inspect(root.cast-endpoint); } }
+                        LineEdit { text <=> root.cast-fingerprint; placeholder-text: "SHA-256 certificate fingerprint"; }
+                        HorizontalLayout { spacing: 8px; alignment: start;
+                            ToolButton { label: "Remember receiver"; width: 160px; available: root.cast-endpoint != ""; clicked => { root.cast-remember(root.cast-name, root.cast-endpoint, root.cast-fingerprint); } }
+                            ToolButton { label: "Forget selected"; width: 150px; available: root.cast-endpoint != ""; clicked => { root.cast-forget(root.cast-endpoint); } }
+                        }
                     }
                 }
                 }
