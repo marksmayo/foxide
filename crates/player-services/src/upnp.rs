@@ -509,11 +509,9 @@ mod tests {
             .set_read_timeout(Some(Duration::from_millis(20)))
             .unwrap();
         let address = socket.local_addr().unwrap();
-        std::thread::spawn(move || {
-            let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
-            let reply = b"HTTP/1.1 200 OK\r\nLOCATION: http://127.0.0.1:8200/device.xml\r\n\r\n";
-            sender.send_to(reply, address).unwrap();
-        });
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let reply = b"HTTP/1.1 200 OK\r\nLOCATION: http://127.0.0.1:8200/device.xml\r\n\r\n";
+        sender.send_to(reply, address).unwrap();
         let found = collect_ssdp_locations(&socket, Duration::from_millis(80)).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].as_str(), "http://127.0.0.1:8200/device.xml");
