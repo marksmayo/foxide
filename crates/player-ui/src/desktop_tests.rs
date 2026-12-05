@@ -1746,6 +1746,31 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     let intro_snapshot_service = Rc::new(RefCell::new(intro_snapshot.clone()));
     let mut intro_previous = Snapshot::default();
     let intro_generation = Cell::new(0);
+    let invalid_intro_snapshot = Snapshot {
+        chapters: vec![
+            player_render::Chapter {
+                title: "Previously On".into(),
+                start: -1.0,
+            },
+            player_render::Chapter {
+                title: "Episode".into(),
+                start: 12.0,
+            },
+        ]
+        .into(),
+        ..intro_snapshot.clone()
+    };
+    refresh(
+        &ui,
+        &controls,
+        &intro_generation,
+        &invalid_intro_snapshot,
+        &mut intro_previous,
+    );
+    assert!(
+        !ui.get_skip_intro_available(),
+        "negative chapter metadata must not expose Skip intro"
+    );
     refresh(
         &ui,
         &controls,
