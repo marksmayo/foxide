@@ -1319,6 +1319,18 @@ fn execute_command_transaction(
     Ok(())
 }
 
+fn update_command_transaction_error(
+    requested: &[Vec<String>],
+    rollback: &[Vec<String>],
+    command_error: &mut String,
+    send: impl FnMut(&[String]) -> Result<(), String>,
+) {
+    command_error.clear();
+    if let Err(error) = execute_command_transaction(requested, rollback, send) {
+        *command_error = error;
+    }
+}
+
 type SnapshotNotifier = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Engine {
@@ -1453,14 +1465,12 @@ impl Engine {
                             requested,
                             rollback,
                         }) => {
-                            command_error.clear();
-                            if let Err(error) =
-                                execute_command_transaction(&requested, &rollback, |args| {
-                                    client.send(args)
-                                })
-                            {
-                                command_error = error;
-                            }
+                            update_command_transaction_error(
+                                &requested,
+                                &rollback,
+                                &mut command_error,
+                                |args| client.send(args),
+                            );
                         }
                         Ok(Request::Playlist(paths)) => {
                             file_loaded = false;
@@ -1778,7 +1788,8 @@ mod snapshot_allocation_tests {
         ];
         let mut sent = Vec::new();
 
-        let result = execute_command_transaction(&requested, &rollback, |command| {
+        let mut command_error = "stale failure".to_owned();
+        update_command_transaction_error(&requested, &rollback, &mut command_error, |command| {
             sent.push(command.to_vec());
             if sent.len() == 2 {
                 Err("exclusive audio was rejected".into())
@@ -1787,7 +1798,7 @@ mod snapshot_allocation_tests {
             }
         });
 
-        assert_eq!(result, Err("exclusive audio was rejected".into()));
+        assert_eq!(command_error, "exclusive audio was rejected");
         assert_eq!(
             sent,
             [
@@ -1797,6 +1808,127 @@ mod snapshot_allocation_tests {
                 rollback[1].clone(),
             ]
         );
+    }
+
+    unsafe extern "C" fn test_command(_: Handle, _: *const *const c_char) -> c_int {
+        0
+    }
+
+    unsafe extern "C" fn test_property(_: Handle, _: *const c_char) -> *mut c_char {
+        std::ptr::null_mut()
+    }
+
+    unsafe extern "C" fn test_set_property(
+        _: Handle,
+        _: *const c_char,
+        _: c_int,
+        _: *mut c_void,
+    ) -> c_int {
+        0
+    }
+
+    unsafe extern "C" fn test_free(_: *mut c_void) {}
+
+    unsafe extern "C" fn test_wait_event(_: Handle, _: f64) -> *const Event {
+        std::ptr::null()
+    }
+
+    unsafe extern "C" fn test_destroy(_: Handle) {}
+
+    unsafe extern "C" fn test_render_create(_: *mut Handle, _: Handle, _: *mut Param) -> c_int {
+        0
+    }
+
+    unsafe extern "C" fn test_render(_: Handle, _: *mut Param) -> c_int {
+        0
+    }
+
+    unsafe extern "C" fn test_render_update(_: Handle) -> u64 {
+        0
+    }
+
+    unsafe extern "C" fn test_render_free(_: Handle) {}
+
+    unsafe extern "C" fn test_render_callback(
+        _: Handle,
+        _: Option<extern "C" fn(*mut c_void)>,
+        _: *mut c_void,
+    ) {
+    }
+
+    fn test_library() -> Library {
+        #[cfg(windows)]
+        {
+            libloading::os::windows::Library::this()
+                .expect("the current process library should be available")
+                .into()
+        }
+        #[cfg(unix)]
+        {
+            libloading::os::unix::Library::this().into()
+        }
+    }
+
+    fn test_engine(capacity: usize) -> (Engine, mpsc::Receiver<Request>) {
+        let (sender, receiver) = mpsc::sync_channel(capacity);
+        let api = Api {
+            handle: std::ptr::null_mut(),
+            _library: test_library(),
+            command: test_command,
+            property: test_property,
+            set_property: test_set_property,
+            free: test_free,
+            wait_event: test_wait_event,
+            destroy: test_destroy,
+            destroy_uninitialized: test_destroy,
+            initialized: false,
+            render_create: test_render_create,
+            render: test_render,
+            render_update: test_render_update,
+            render_free: test_render_free,
+            render_callback: test_render_callback,
+        };
+        (
+            Engine {
+                api: Arc::new(api),
+                ready: Arc::new(AtomicBool::new(false)),
+                stop: Arc::new(AtomicBool::new(false)),
+                worker: None,
+                sender,
+                snapshot: Arc::new(Mutex::new(Snapshot::default())),
+                notifier: Arc::new(Mutex::new(None)),
+                #[cfg(all(test, feature = "gpu-integration"))]
+                diagnostics: Arc::new(Mutex::new(Vec::new())),
+            },
+            receiver,
+        )
+    }
+
+    #[test]
+    fn engine_queues_bounded_command_transactions_as_one_request() {
+        let (engine, receiver) = test_engine(1);
+        assert!(engine.command_transaction(Vec::new(), Vec::new()).is_ok());
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+
+        let requested = vec![vec!["set".into(), "audio-spdif".into(), "no".into()]];
+        let rollback = vec![vec!["set".into(), "audio-spdif".into(), "ac3".into()]];
+        engine
+            .command_transaction(requested.clone(), rollback.clone())
+            .unwrap();
+        assert!(
+            engine
+                .command_transaction(requested.clone(), rollback.clone())
+                .unwrap_err()
+                .starts_with("Player is busy:")
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Request::CommandTransaction { requested: queued, rollback: restored })
+                if queued == requested && restored == rollback
+        ));
     }
 
     #[test]
@@ -1822,6 +1954,16 @@ mod snapshot_allocation_tests {
             Err("requested setting failed; failed to restore the previous audio passthrough settings: first restore failed".into())
         );
         assert_eq!(sent.len(), 4, "every restore command should be attempted");
+    }
+
+    #[test]
+    fn successful_command_transaction_clears_the_previous_error() {
+        let command = vec!["set".into(), "audio-exclusive".into(), "yes".into()];
+        let mut command_error = "previous command failed".to_owned();
+
+        update_command_transaction_error(&[command], &[], &mut command_error, |_| Ok(()));
+
+        assert!(command_error.is_empty());
     }
 
     #[test]
