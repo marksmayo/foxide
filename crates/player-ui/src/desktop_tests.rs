@@ -754,7 +754,11 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
                 address: std::net::SocketAddr::from(([127, 0, 0, 1], 8009)),
             }])
         },
+        |_, _| Ok("cd".repeat(32).parse().unwrap()),
     );
+    // The rejected manual address above opened the details; a clean selection must not.
+    assert!(ui.get_cast_details());
+    ui.set_cast_details(false);
     ui.invoke_cast_discover();
     let discover_deadline = std::time::Instant::now() + Duration::from_secs(2);
     while ui.get_cast_discovering() && std::time::Instant::now() < discover_deadline {
@@ -771,6 +775,17 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     ui.invoke_cast_select(discovered.name, discovered.endpoint, discovered.fingerprint);
     assert_eq!(ui.get_cast_name(), "Test receiver");
     assert_eq!(ui.get_cast_fingerprint(), "");
+    assert!(ui.get_cast_inspecting());
+    let inspect_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while ui.get_cast_inspecting() && std::time::Instant::now() < inspect_deadline {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+    assert!(!ui.get_cast_inspecting());
+    assert_eq!(ui.get_cast_fingerprint(), "cd".repeat(32));
+    assert_eq!(ui.get_cast_status(), "Ready to cast to Test receiver.");
+    assert!(!ui.get_cast_details());
     ui.invoke_cast_remember(
         "Living Room".into(),
         "127.0.0.1:8009".into(),
@@ -791,7 +806,19 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     assert_eq!(ui.get_cast_paired_receivers().row_count(), 1);
     let paired = ui.get_cast_paired_receivers().row_data(0).unwrap();
     ui.invoke_cast_select(paired.name, paired.endpoint, paired.fingerprint.clone());
+    let inspect_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while ui.get_cast_inspecting() && std::time::Instant::now() < inspect_deadline {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+    assert!(!ui.get_cast_inspecting());
     assert_eq!(ui.get_cast_fingerprint(), "ab".repeat(32));
+    assert!(
+        ui.get_cast_status()
+            .contains("certificate of Living Room has changed")
+    );
+    assert!(ui.get_cast_details());
     assert_eq!(
         player_settings::Preferences::load(&settings_path)
             .unwrap()
@@ -822,6 +849,20 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         preferences,
         Some(settings_path.clone()),
         |_| Err(std::io::Error::other("discovery failure")),
+        |_, _| Err(std::io::Error::other("inspection failure")),
+    );
+    ui.invoke_cast_select("Bedroom".into(), "127.0.0.1:8009".into(), "".into());
+    let inspect_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while ui.get_cast_inspecting() && std::time::Instant::now() < inspect_deadline {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+    assert!(!ui.get_cast_inspecting());
+    assert_eq!(ui.get_cast_fingerprint(), "");
+    assert!(
+        ui.get_cast_status()
+            .contains("Could not check the certificate of Bedroom")
     );
     ui.invoke_cast_discover();
     let discover_deadline = std::time::Instant::now() + Duration::from_secs(2);

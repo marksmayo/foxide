@@ -70,6 +70,9 @@ fn poll_service_event(event: ServiceEvent) -> BrowserPoll {
     match event {
         ServiceEvent::ServiceResolved(service) if service.is_valid() => receiver_from_resolved(
             &service.fullname,
+            // Cast receivers publish the name people gave them ("Lounge TV") in the `fn`
+            // TXT record; the instance name is only a model-and-id label.
+            service.txt_properties.get_property_val_str("fn"),
             service.is_valid(),
             service.port,
             service.addresses.iter().map(ScopedIp::to_ip_addr),
@@ -132,12 +135,17 @@ fn receiver_from_service(
 
 fn receiver_from_resolved(
     fullname: &str,
+    friendly_name: Option<&str>,
     is_valid: bool,
     port: u16,
     addresses: impl IntoIterator<Item = IpAddr>,
 ) -> Option<DiscoveredReceiver> {
-    let name = mdns_sd::instance_name_unescaped(fullname);
-    receiver_from_service(&name, is_valid, port, addresses)
+    let instance = mdns_sd::instance_name_unescaped(fullname);
+    let name = friendly_name
+        .map(str::trim)
+        .filter(|name| !name.chars().all(char::is_control))
+        .unwrap_or(&instance);
+    receiver_from_service(name, is_valid, port, addresses)
 }
 
 fn receiver_from_records(
@@ -280,12 +288,35 @@ mod tests {
     fn resolves_service_instance_names_before_displaying_receivers() {
         let receiver = receiver_from_resolved(
             r"Living\.Room._googlecast._tcp.local.",
+            None,
             true,
             8009,
             [IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))],
         )
         .unwrap();
         assert_eq!(receiver.name, "Living.Room");
+    }
+
+    #[test]
+    fn prefers_the_friendly_name_over_the_service_instance_name() {
+        let resolve = |friendly_name| {
+            receiver_from_resolved(
+                "Chromecast-4bea0123456789abcdef0123456789ab._googlecast._tcp.local.",
+                friendly_name,
+                true,
+                8009,
+                [IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))],
+            )
+            .unwrap()
+            .name
+        };
+        assert_eq!(resolve(Some(" Lounge TV ")), "Lounge TV");
+        for missing in [None, Some(""), Some("  "), Some("\n")] {
+            assert_eq!(
+                resolve(missing),
+                "Chromecast-4bea0123456789abcdef0123456789ab"
+            );
+        }
     }
 
     #[test]
