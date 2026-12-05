@@ -10,12 +10,24 @@ use slint::ComponentHandle;
 use std::{
     cell::RefCell,
     rc::Rc,
-    sync::mpsc,
-    sync::mpsc::Receiver,
+    sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
 
 const ATTACH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+#[cfg(target_os = "linux")]
+const MPRIS_BUS_NAME: &str = "org.mpris.MediaPlayer2.Foxide";
+
+#[cfg(target_os = "linux")]
+fn mpris_name_has_owner(connection: &zbus::blocking::Connection) -> Result<bool, zbus::Error> {
+    let proxy = zbus::blocking::Proxy::new(
+        connection,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+    )?;
+    proxy.call("NameHasOwner", &(MPRIS_BUS_NAME,))
+}
 
 pub(super) enum AttachOutcome {
     Attached(SystemMediaSession),
@@ -43,6 +55,85 @@ pub(super) struct AttachRetry {
     finished: bool,
 }
 
+pub(super) struct SessionMonitor {
+    lost_sessions: Receiver<()>,
+    #[cfg(target_os = "linux")]
+    stop_sender: mpsc::SyncSender<()>,
+}
+
+impl SessionMonitor {
+    #[cfg(target_os = "linux")]
+    pub(super) fn start() -> Self {
+        Self::start_with_interval(Duration::from_secs(1))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_with_interval(interval: Duration) -> Self {
+        let (lost_sender, lost_sessions) = mpsc::sync_channel(1);
+        let (stop_sender, stop_receiver) = mpsc::sync_channel(1);
+        let worker = std::thread::Builder::new()
+            .name("foxide-mpris-session-monitor".into())
+            .spawn(move || {
+                use zbus::blocking::Connection;
+
+                let mut connection = Connection::session().ok();
+                let mut was_registered = true;
+                loop {
+                    match stop_receiver.recv_timeout(interval) {
+                        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+
+                    if connection.is_none() {
+                        connection = Connection::session().ok();
+                    }
+                    let owner = connection.as_ref().and_then(|connection| {
+                        mpris_name_has_owner(connection).map_err(|_| ()).ok()
+                    });
+                    match owner {
+                        Some(true) => was_registered = true,
+                        Some(false) => {
+                            if was_registered {
+                                let _ = lost_sender.try_send(());
+                                was_registered = false;
+                            }
+                        }
+                        None => {
+                            connection = None;
+                            if was_registered {
+                                let _ = lost_sender.try_send(());
+                                was_registered = false;
+                            }
+                        }
+                    }
+                }
+            })
+            .ok();
+        drop(worker);
+        Self {
+            lost_sessions,
+            stop_sender,
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn start() -> Self {
+        let (_sender, lost_sessions) = mpsc::channel();
+        Self { lost_sessions }
+    }
+
+    pub(super) fn session_lost(&self) -> bool {
+        self.lost_sessions.try_recv().is_ok()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for SessionMonitor {
+    fn drop(&mut self) {
+        let _ = self.stop_sender.try_send(());
+    }
+}
+
 impl Default for AttachRetry {
     fn default() -> Self {
         Self {
@@ -63,6 +154,11 @@ impl AttachRetry {
 
     pub(super) fn finish(&mut self) {
         self.finished = true;
+    }
+
+    pub(super) fn retry_now(&mut self, now: Instant) {
+        self.finished = false;
+        self.next_attempt = now;
     }
 
     pub(super) fn retry_after_session_error(
@@ -330,6 +426,20 @@ mod tests {
     }
 
     #[test]
+    fn lost_mpris_owner_retries_immediately_after_a_successful_attach() {
+        let mut retry = AttachRetry::default();
+        let attached_at = Instant::now();
+        retry.finish();
+        assert!(!retry.due(attached_at + Duration::from_secs(10)));
+
+        let lost_at = attached_at + Duration::from_secs(20);
+        retry.retry_now(lost_at);
+
+        assert!(retry.due(lost_at));
+        assert!(!retry.due(lost_at + Duration::from_millis(50)));
+    }
+
+    #[test]
     fn attach_outcomes_keep_transient_failures_retryable_and_stop_permanent_failures() {
         let mut retry = AttachRetry::default();
         let start = Instant::now();
@@ -590,6 +700,60 @@ mod tests {
                 Action::SeekAbsolute(5.0)
             ]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn mpris_session_monitor_recovers_after_the_registered_owner_disappears() {
+        use super::{SessionMonitor, mpris_name_has_owner};
+        use playwire::{MediaControls, PlayerConfig};
+
+        fn wait_for_owner(expected: bool) {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let connection = zbus::blocking::Connection::session()
+                    .expect("private D-Bus session should be available");
+                if mpris_name_has_owner(&connection).expect("NameHasOwner should succeed")
+                    == expected
+                {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "MPRIS owner did not become {expected}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        let controls = MediaControls::new(PlayerConfig::new("Foxide"), |_| {})
+            .expect("the private session should allow MPRIS registration");
+        let monitor = SessionMonitor::start_with_interval(Duration::from_millis(20));
+        drop(controls);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !monitor.session_lost() {
+            assert!(
+                Instant::now() < deadline,
+                "MPRIS owner loss was not reported"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        wait_for_owner(false);
+
+        let recovered_controls = MediaControls::new(PlayerConfig::new("Foxide"), |_| {})
+            .expect("Foxide should be able to reclaim its MPRIS name");
+        wait_for_owner(true);
+        drop(recovered_controls);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !monitor.session_lost() {
+            assert!(
+                Instant::now() < deadline,
+                "monitor did not re-arm after recovery"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[cfg(target_os = "linux")]
