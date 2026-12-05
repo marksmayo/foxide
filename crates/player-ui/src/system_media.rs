@@ -31,7 +31,9 @@ enum AttachFailure {
 
 fn classify_attach_error(error: playwire::Error) -> AttachFailure {
     match error {
-        playwire::Error::Unavailable(message) => AttachFailure::Retryable(message),
+        playwire::Error::Unavailable(message) | playwire::Error::Publish(message) => {
+            AttachFailure::Retryable(message)
+        }
         error => AttachFailure::Permanent(error.to_string()),
     }
 }
@@ -68,7 +70,10 @@ impl AttachRetry {
         error: playwire::Error,
         now: Instant,
     ) -> bool {
-        if matches!(error, playwire::Error::Unavailable(_)) {
+        if matches!(
+            error,
+            playwire::Error::Unavailable(_) | playwire::Error::Publish(_)
+        ) {
             self.finished = false;
             self.next_attempt = now + ATTACH_RETRY_INTERVAL;
             true
@@ -398,6 +403,27 @@ mod tests {
 
         assert!(!retry.retry_after_session_error(playwire::Error::Unsupported, start,));
         assert!(!retry.due(start + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn transient_publish_errors_retry_after_the_session_backoff() {
+        let start = Instant::now();
+        let publish_error = playwire::Error::Publish("session bus disconnected".into());
+        let mut retry = AttachRetry::default();
+        retry.finish();
+
+        let outcome = match super::classify_attach_error(publish_error) {
+            super::AttachFailure::Retryable(message) => AttachOutcome::RetryableFailure(message),
+            super::AttachFailure::Permanent(message) => AttachOutcome::PermanentFailure(message),
+        };
+        retry.observe(&outcome);
+
+        assert!(retry.retry_after_session_error(
+            playwire::Error::Publish("session bus disconnected".into()),
+            start,
+        ));
+        assert!(!retry.due(start));
+        assert!(retry.due(start + Duration::from_secs(1)));
     }
 
     #[test]
