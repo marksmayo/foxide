@@ -59,6 +59,8 @@ pub(super) struct SessionMonitor {
     lost_sessions: Receiver<()>,
     #[cfg(target_os = "linux")]
     stop_sender: mpsc::SyncSender<()>,
+    #[cfg(all(test, target_os = "linux"))]
+    observed_owner: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SessionMonitor {
@@ -71,6 +73,10 @@ impl SessionMonitor {
     fn start_with_interval(interval: Duration) -> Self {
         let (lost_sender, lost_sessions) = mpsc::sync_channel(1);
         let (stop_sender, stop_receiver) = mpsc::sync_channel(1);
+        #[cfg(test)]
+        let observed_owner = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(test)]
+        let owner_state = observed_owner.clone();
         let worker = std::thread::Builder::new()
             .name("foxide-mpris-session-monitor".into())
             .spawn(move || {
@@ -91,8 +97,14 @@ impl SessionMonitor {
                         mpris_name_has_owner(connection).map_err(|_| ()).ok()
                     });
                     match owner {
-                        Some(true) => was_registered = true,
+                        Some(true) => {
+                            was_registered = true;
+                            #[cfg(test)]
+                            owner_state.store(true, std::sync::atomic::Ordering::Release);
+                        }
                         Some(false) => {
+                            #[cfg(test)]
+                            owner_state.store(false, std::sync::atomic::Ordering::Release);
                             if was_registered {
                                 let _ = lost_sender.try_send(());
                                 was_registered = false;
@@ -100,6 +112,8 @@ impl SessionMonitor {
                         }
                         None => {
                             connection = None;
+                            #[cfg(test)]
+                            owner_state.store(false, std::sync::atomic::Ordering::Release);
                             if was_registered {
                                 let _ = lost_sender.try_send(());
                                 was_registered = false;
@@ -113,6 +127,8 @@ impl SessionMonitor {
         Self {
             lost_sessions,
             stop_sender,
+            #[cfg(test)]
+            observed_owner,
         }
     }
 
@@ -124,6 +140,12 @@ impl SessionMonitor {
 
     pub(super) fn session_lost(&self) -> bool {
         self.lost_sessions.try_recv().is_ok()
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    fn observed_owner(&self) -> bool {
+        self.observed_owner
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -745,6 +767,14 @@ mod tests {
         let recovered_controls = MediaControls::new(PlayerConfig::new("Foxide"), |_| {})
             .expect("Foxide should be able to reclaim its MPRIS name");
         wait_for_owner(true);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !monitor.observed_owner() {
+            assert!(
+                Instant::now() < deadline,
+                "monitor did not observe the recovered owner"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         drop(recovered_controls);
         let deadline = Instant::now() + Duration::from_secs(3);
         while !monitor.session_lost() {
