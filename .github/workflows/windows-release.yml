@@ -142,6 +142,10 @@ jobs:
           if (Test-Path -LiteralPath (Join-Path $installDir 'Foxide.exe')) { throw 'Installer uninstall left Foxide.exe behind' }
       - name: Verify the extracted package layout
         shell: pwsh
+        env:
+          FOXIDE_GAPLESS_FIRST: ${{ github.workspace }}/results/local/gapless-first.wav
+          FOXIDE_GAPLESS_SECOND: ${{ github.workspace }}/results/local/gapless-second.wav
+          FOXIDE_GAPLESS_CAPTURE: ${{ github.workspace }}/results/local/gapless-capture.wav
         run: |
           $zip = @(Get-ChildItem dist/Foxide-*-windows-x64.zip)
           if ($zip.Count -ne 1) { throw 'Expected exactly one Windows package' }
@@ -161,6 +165,35 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Packaged playback runtime audio export acceptance failed' }
           cargo test -p player-ui --features desktop --bin foxide-desktop --locked packaged_runtime_audio_export_menu_preserves_existing_destination -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Packaged-runtime audio export UI acceptance failed' }
+          @'
+          import math, os, struct, wave
+          from pathlib import Path
+
+          for fixture, sample_rate, frequency in (
+              (Path(os.environ['FOXIDE_GAPLESS_FIRST']), 44100, 440),
+              (Path(os.environ['FOXIDE_GAPLESS_SECOND']), 48000, 880),
+          ):
+              with wave.open(str(fixture), 'wb') as output:
+                  output.setnchannels(1)
+                  output.setsampwidth(2)
+                  output.setframerate(sample_rate)
+                  samples = (
+                      int(10000 * math.sin(2 * math.pi * frequency * i / sample_rate))
+                      for i in range(sample_rate * 2)
+                  )
+                  output.writeframes(b''.join(struct.pack('<h', sample) for sample in samples))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Gapless audio fixture generation failed' }
+          $runtimeDirectory = Split-Path $env:FOXIDE_LIBMPV
+          $env:PATH = "$runtimeDirectory;$env:PATH"
+          foreach ($testName in @(
+            'native_playlist_advances_to_the_queued_audio_track',
+            'native_playlist_next_and_previous_select_adjacent_audio_tracks',
+            'native_playlist_pcm_capture_has_no_silence_at_track_boundary'
+          )) {
+            cargo test -p player-render --features system-media-integration --lib --locked $testName -- --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { throw "Packaged-runtime gapless acceptance failed: $testName" }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-release-package
