@@ -580,6 +580,20 @@ pub fn export_audio(
     destination: &Path,
     format: AudioExportFormat,
 ) -> Result<(), String> {
+    export_audio_with_cancel(input, destination, format, &AtomicBool::new(false))
+}
+
+/// Export one local media file's audio stream, stopping early when `cancel` is set.
+/// A cancelled or failed export never publishes a partial destination file.
+pub fn export_audio_with_cancel(
+    input: &Path,
+    destination: &Path,
+    format: AudioExportFormat,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Audio export cancelled".into());
+    }
     let (input, destination, parent) = validate_export_paths(input, destination, format)?;
     let temp = tempfile::Builder::new()
         .prefix(".foxide-audio-export-")
@@ -604,6 +618,10 @@ pub fn export_audio(
     let mut file_loaded = false;
     let mut source_duration = None;
     loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = api.send(&["stop".into()]);
+            return Err("Audio export cancelled".into());
+        }
         // SAFETY: event contents are read before the next wait_event call, which
         // invalidates the previous event as documented by libmpv.
         let event = unsafe { (api.wait_event)(api.handle, 0.25) };
@@ -642,6 +660,10 @@ pub fn export_audio(
     }
     drop(api);
 
+    if cancel.load(Ordering::Acquire) {
+        return Err("Audio export cancelled".into());
+    }
+
     let source_duration =
         source_duration.ok_or("Could not determine the source duration for audio export")?;
     trim_export_to_duration(&temp_path, format, source_duration)?;
@@ -650,6 +672,9 @@ pub fn export_audio(
         .map_err(|error| format!("libmpv did not produce an audio file: {error}"))?;
     if metadata.len() < 44 {
         return Err("The exported audio file is empty or incomplete".into());
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err("Audio export cancelled".into());
     }
     temp_path
         .persist_noclobber(&destination)
@@ -852,10 +877,10 @@ fn trim_flac_to_duration(file: &mut fs::File, duration: f64) -> Result<(), Strin
 #[cfg(test)]
 mod audio_export_trim_tests {
     use super::{
-        AudioExportFormat, expected_frames, trim_flac_to_duration, trim_wav_to_duration,
-        validate_export_paths,
+        AudioExportFormat, expected_frames, export_audio_with_cancel, trim_flac_to_duration,
+        trim_wav_to_duration, validate_export_paths,
     };
-    use std::{fs, io::Write, path::Path};
+    use std::{fs, io::Write, path::Path, sync::atomic::AtomicBool};
 
     fn wav_fixture(data_size: u32, format_code: u16) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -992,6 +1017,23 @@ mod audio_export_trim_tests {
             error,
             "The export destination must differ from the source file"
         );
+    }
+
+    #[test]
+    fn cancelled_audio_export_returns_before_engine_start_and_publishes_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.wav");
+        let destination = directory.path().join("cancelled.wav");
+        fs::write(&source, b"source").unwrap();
+        let cancel = AtomicBool::new(true);
+
+        let error =
+            export_audio_with_cancel(&source, &destination, AudioExportFormat::WavPcm16, &cancel)
+                .unwrap_err();
+
+        assert_eq!(error, "Audio export cancelled");
+        assert!(!destination.exists());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]

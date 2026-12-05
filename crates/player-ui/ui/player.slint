@@ -147,6 +147,7 @@ export component PlayerWindow inherits Window {
     callback webdav-browse(string);
     callback webdav-cancel();
     callback webdav-open(string);
+    in-out property <bool> audio-exporting: false;
     in-out property <string> cast-endpoint;
     in-out property <string> cast-fingerprint;
     in-out property <string> cast-status: "Choose a receiver to cast to.";
@@ -360,6 +361,7 @@ export component PlayerWindow inherits Window {
             MenuSeparator {}
             MenuItem { title: "Export audio as WAV…"; enabled: root.loaded; activated => { root.action("export-audio-wav", 0); } }
             MenuItem { title: "Export audio as FLAC…"; enabled: root.loaded; activated => { root.action("export-audio-flac", 0); } }
+            MenuItem { title: "Cancel audio export"; enabled: root.audio-exporting; activated => { root.action("cancel-audio-export", 0); } }
         }
         Menu { title: "Video";
             Menu { title: "Color management";
