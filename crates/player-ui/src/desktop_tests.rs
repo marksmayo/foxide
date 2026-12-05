@@ -2178,6 +2178,13 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     ui.set_loaded(true);
     ui.invoke_action("export-audio-wav".into(), 0.0);
     export_entered.wait();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !ui.get_audio_exporting() && std::time::Instant::now() < deadline {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+    let cancel_menu_enabled = ui.get_audio_exporting();
     ui.invoke_action("cancel-audio-export".into(), 0.0);
     assert_eq!(ui.get_status(), "Cancelling audio export…");
     export_release.wait();
@@ -2189,6 +2196,11 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         }
     }
     assert_eq!(ui.get_status(), "Audio export cancelled");
+    assert!(
+        cancel_menu_enabled,
+        "the Cancel audio export menu action must enable while encoding"
+    );
+    assert!(!ui.get_audio_exporting());
     assert!(
         !audio_destination.exists(),
         "cancelled export must not publish output"
@@ -2204,6 +2216,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     }
 
     assert_eq!(ui.get_status(), "Audio export saved: saved.wav");
+    assert!(!ui.get_audio_exporting());
     assert_eq!(std::fs::read(&audio_destination).unwrap(), b"encoded WAV");
     assert_eq!(export_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     std::fs::remove_dir_all(audio_scratch).unwrap();
