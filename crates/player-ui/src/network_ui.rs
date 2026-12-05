@@ -167,7 +167,7 @@ pub fn install_webdav_with_client<C: HttpClient + 'static>(
         *current.borrow_mut() = Some(cancel.clone());
         ui.set_webdav_url(text.clone());
         ui.set_webdav_busy(true);
-        ui.set_webdav_status("Connecting to WebDAVâ€¦".into());
+        ui.set_webdav_status("Connecting to WebDAV…".into());
         ui.set_webdav_entries(ModelRc::new(VecModel::from(Vec::<WebDavRow>::new())));
         reap(&tasks);
         let (weak, generations, http) = (weak.clone(), generations.clone(), http.clone());
@@ -358,7 +358,7 @@ pub fn install_radio<C: HttpClient + 'static>(
                                 name: station.name.into(),
                                 url: station.url.as_str().into(),
                                 detail: format!(
-                                    "{} Â· {} Â· {} kbps",
+                                    "{} · {} · {} kbps",
                                     station.country, station.codec, station.bitrate
                                 )
                                 .into(),
@@ -742,7 +742,7 @@ pub fn install_subtitles<C: HttpClient + 'static>(
         *current.borrow_mut() = Some(cancel.clone());
         let request_id = generations.fetch_add(1, Ordering::AcqRel) + 1;
         ui.set_subtitle_busy(true);
-        ui.set_subtitle_error("Downloading and validating subtitleâ€¦".into());
+        ui.set_subtitle_error("Downloading and validating subtitle…".into());
         reap(&tasks);
         let (weak, generations, http, key, cancel, media) = (
             weak.clone(),
