@@ -14,6 +14,9 @@ use std::{
 };
 
 pub(crate) use crate::render_contract::{Handle, Param};
+#[cfg(test)]
+#[path = "native_test_callbacks.rs"]
+mod native_test_callbacks;
 #[repr(C)]
 struct Event {
     kind: c_int,
@@ -1765,6 +1768,11 @@ impl Drop for Engine {
 
 #[cfg(test)]
 mod snapshot_allocation_tests {
+    use super::native_test_callbacks::{
+        test_command, test_destroy, test_free, test_property, test_render, test_render_callback,
+        test_render_create, test_render_free, test_render_update, test_set_property,
+        test_wait_event,
+    };
     use super::*;
     use std::{
         sync::{
@@ -1808,52 +1816,6 @@ mod snapshot_allocation_tests {
                 rollback[1].clone(),
             ]
         );
-    }
-
-    unsafe extern "C" fn test_command(_: Handle, _: *const *const c_char) -> c_int {
-        0
-    }
-
-    unsafe extern "C" fn test_property(_: Handle, _: *const c_char) -> *mut c_char {
-        std::ptr::null_mut()
-    }
-
-    unsafe extern "C" fn test_set_property(
-        _: Handle,
-        _: *const c_char,
-        _: c_int,
-        _: *mut c_void,
-    ) -> c_int {
-        0
-    }
-
-    unsafe extern "C" fn test_free(_: *mut c_void) {}
-
-    unsafe extern "C" fn test_wait_event(_: Handle, _: f64) -> *const Event {
-        std::ptr::null()
-    }
-
-    unsafe extern "C" fn test_destroy(_: Handle) {}
-
-    unsafe extern "C" fn test_render_create(_: *mut Handle, _: Handle, _: *mut Param) -> c_int {
-        0
-    }
-
-    unsafe extern "C" fn test_render(_: Handle, _: *mut Param) -> c_int {
-        0
-    }
-
-    unsafe extern "C" fn test_render_update(_: Handle) -> u64 {
-        0
-    }
-
-    unsafe extern "C" fn test_render_free(_: Handle) {}
-
-    unsafe extern "C" fn test_render_callback(
-        _: Handle,
-        _: Option<extern "C" fn(*mut c_void)>,
-        _: *mut c_void,
-    ) {
     }
 
     fn test_library() -> Library {

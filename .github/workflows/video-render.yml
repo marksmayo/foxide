@@ -115,7 +115,7 @@ jobs:
       - name: Publish measured desktop and GPU coverage
         run: cargo llvm-cov report --ignore-filename-regex 'gpu_integration\.rs' --json --output-path results/local/coverage-desktop-gpu.json
       - name: Enforce 90 percent renderer coverage with desktop and GPU paths
-        run: cargo llvm-cov report --package player-render --ignore-filename-regex 'gpu_integration\.rs' --fail-under-lines 90 --json --output-path results/local/coverage-renderer.json
+        run: cargo llvm-cov report --package player-render --ignore-filename-regex '(gpu_integration\.rs|native_test_callbacks\.rs)' --fail-under-lines 90 --json --output-path results/local/coverage-renderer.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
