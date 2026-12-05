@@ -226,7 +226,7 @@
       "name": "Audio conversion or transcoding",
       "group": "Editing",
       "stage": "in_progress",
-      "acceptance": "PR #35 is merged at fcb53ac with local-file WAV PCM16 and FLAC export through libmpv, source/extension validation, temporary output and no-clobber publish. All 19 applicable exact-current-main hosted checks passed, including native export acceptance on Windows, macOS and Linux; CodSpeed reported 279 unchanged benchmarks, with five optimized-out and three syscall-dominated cases excluded. Independent packaged-output inspection and real-session cancel/overwrite acceptance remain pending. No medal is claimed."
+      "acceptance": "PR #35 is merged at fcb53ac with local-file WAV PCM16 and FLAC export through libmpv, source/extension validation, temporary output and no-clobber publish. PR #63 adds a desktop Cancel audio export action and retry coverage. On exact head fc36d65, the audio export acceptance workflow passed on Windows, macOS and Linux; its native libmpv test cancelled an active five-minute generated WAV export after partial FLAC output appeared, then verified no destination or temporary file remained: https://github.com/marksmayo/foxide/actions/runs/47527110765. The desktop UI regression also verifies cancellation leaves no destination and a retry succeeds. Packaged-output inspection and cancellation/overwrite through the installed app remain pending. No medal is claimed."
     },
     {
       "id": "cd_rip",
