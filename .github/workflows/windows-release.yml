@@ -156,6 +156,9 @@ jobs:
           $env:FOXIDE_RELEASE_TEST_DLL = Join-Path $exe[0].DirectoryName 'tools/libmpv/libmpv-2.dll'
           python -c "import ctypes,os; dll=ctypes.WinDLL(os.environ['FOXIDE_RELEASE_TEST_DLL'], winmode=0x1000); version=dll.mpv_client_api_version; version.restype=ctypes.c_ulong; assert version() >> 16 == 2, 'Expected libmpv client ABI2'"
           if ($LASTEXITCODE -ne 0) { throw 'Installed playback runtime did not load with ABI2' }
+          $env:FOXIDE_LIBMPV = $env:FOXIDE_RELEASE_TEST_DLL
+          cargo test -p player-render --features system-media-integration --test audio_export --locked native_audio_export -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged playback runtime audio export acceptance failed' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-release-package
