@@ -1796,7 +1796,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         season: "1".into(),
         episode: "2".into(),
         loaded: true,
-        position: 5.0,
+        position: 1.0,
         duration: 60.0,
         ..Snapshot::default()
     };
@@ -1817,6 +1817,20 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         }
     }
     assert_eq!(ui.get_introdb_status(), "Intro markers found");
+    assert!(!ui.get_skip_intro_available());
+
+    let active_intro_snapshot = Snapshot {
+        position: 5.0,
+        ..online_intro_snapshot
+    };
+    *intro_snapshot_service.borrow_mut() = active_intro_snapshot.clone();
+    refresh(
+        &ui,
+        &controls,
+        &intro_generation,
+        &active_intro_snapshot,
+        &mut intro_previous,
+    );
     assert!(ui.get_skip_intro_available());
     assert_eq!(ui.get_online_intro_end(), 15.0);
     ui.invoke_action("skip-intro".into(), 0.0);
@@ -1828,7 +1842,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
 
     let after_intro_snapshot = Snapshot {
         position: 15.0,
-        ..online_intro_snapshot
+        ..active_intro_snapshot
     };
     *intro_snapshot_service.borrow_mut() = after_intro_snapshot.clone();
     refresh(
