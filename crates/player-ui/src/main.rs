@@ -130,6 +130,7 @@ fn intro_skip_target(snapshot: &Snapshot) -> Option<f64> {
     let next = snapshot.chapters.get(snapshot.chapter_index + 1)?;
     if !is_intro_marker(&current.title)
         || !current.start.is_finite()
+        || current.start < 0.0
         || !next.start.is_finite()
         || snapshot.position < current.start
         || next.start <= snapshot.position
