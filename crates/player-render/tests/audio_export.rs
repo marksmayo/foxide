@@ -1,7 +1,15 @@
 #![cfg(feature = "desktop")]
 
-use player_render::{AudioExportFormat, export_audio};
-use std::fs;
+use player_render::{AudioExportFormat, export_audio, export_audio_with_cancel};
+use std::{
+    fs,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn export_refuses_to_replace_an_existing_file() {
@@ -47,7 +55,7 @@ fn export_rejects_a_missing_source_before_loading_the_engine() {
 fn native_audio_export_creates_playable_wav_and_flac_files() {
     let scratch = tempfile::tempdir().unwrap();
     let source = scratch.path().join("source.wav");
-    write_test_wav(&source);
+    write_test_wav(&source, 1);
     let wav = scratch.path().join("export.wav");
     let flac = scratch.path().join("export.flac");
 
@@ -63,6 +71,57 @@ fn native_audio_export_creates_playable_wav_and_flac_files() {
     assert!(flac_bytes.len() > 100);
     let output_samples = (wav_pcm16_samples(&wav_bytes), flac_samples(&flac_bytes));
     assert_eq!(output_samples, (44_100, 44_100));
+}
+
+#[test]
+#[ignore = "Requires libmpv encoding support; run in the audio-export CI workflow"]
+fn native_audio_export_cancels_an_active_flac_without_publishing_partial_output() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("long-source.wav");
+    write_test_wav(&source, 5 * 60);
+    let destination = scratch.path().join("cancelled.flac");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = cancel.clone();
+    let worker_source = source.clone();
+    let worker_destination = destination.clone();
+    let worker = thread::spawn(move || {
+        export_audio_with_cancel(
+            &worker_source,
+            &worker_destination,
+            AudioExportFormat::Flac,
+            &worker_cancel,
+        )
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut observed_partial_output = false;
+    while Instant::now() < deadline && !worker.is_finished() {
+        observed_partial_output = fs::read_dir(scratch.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let name = entry.file_name();
+                name.to_string_lossy().starts_with(".foxide-audio-export-")
+                    && entry.metadata().is_ok_and(|metadata| metadata.len() > 100)
+            });
+        if observed_partial_output {
+            cancel.store(true, Ordering::Release);
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    if !observed_partial_output {
+        cancel.store(true, Ordering::Release);
+    }
+
+    let result = worker.join().unwrap();
+    assert!(
+        observed_partial_output,
+        "libmpv did not create partial FLAC output before the export ended"
+    );
+    assert_eq!(result.unwrap_err(), "Audio export cancelled");
+    assert!(!destination.exists());
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1);
 }
 
 fn wav_pcm16_samples(bytes: &[u8]) -> u32 {
@@ -91,9 +150,9 @@ fn flac_samples(bytes: &[u8]) -> u64 {
     stream_info & ((1_u64 << 36) - 1)
 }
 
-fn write_test_wav(path: &std::path::Path) {
+fn write_test_wav(path: &std::path::Path, duration_seconds: u32) {
     let sample_rate = 44_100u32;
-    let samples = sample_rate;
+    let samples = sample_rate * duration_seconds;
     let data_len = samples * 2;
     let mut bytes = Vec::with_capacity(44 + data_len as usize);
     bytes.extend_from_slice(b"RIFF");
@@ -108,9 +167,12 @@ fn write_test_wav(path: &std::path::Path) {
     bytes.extend_from_slice(&16u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data_len.to_le_bytes());
-    for index in 0..samples {
-        let phase = (index as f64 * std::f64::consts::TAU * 440.0 / sample_rate as f64).sin();
-        let sample = (phase * i16::MAX as f64 * 0.5) as i16;
+    let mut noise = 0x1234_5678_u32;
+    for _ in 0..samples {
+        noise ^= noise << 13;
+        noise ^= noise >> 17;
+        noise ^= noise << 5;
+        let sample = (noise >> 16) as i16;
         bytes.extend_from_slice(&sample.to_le_bytes());
     }
     fs::write(path, bytes).unwrap();

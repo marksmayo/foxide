@@ -65,6 +65,6 @@ jobs:
       - name: Verify safe output selection and audio format conversion
         run: |
           cargo test -p player-render --features system-media-integration --test audio_export --locked
-          cargo test -p player-render --features system-media-integration --test audio_export --locked native_audio_export_creates_playable_wav_and_flac_files -- --ignored --nocapture
+          cargo test -p player-render --features system-media-integration --test audio_export --locked native_audio_export -- --ignored --nocapture
 
 
