@@ -39,6 +39,9 @@ jobs:
       FOXIDE_SYSTEM_MEDIA_FIXTURE: ${{ github.workspace }}/results/local/system-media-metadata.mkv
       FOXIDE_AUDIO_VISUALIZATION_FIXTURE: ${{ github.workspace }}/results/local/audio-visualization.wav
       FOXIDE_INTRO_FIXTURE: ${{ github.workspace }}/results/local/intro-chaptered.mp4
+      FOXIDE_GAPLESS_FIRST: ${{ github.workspace }}/results/local/gapless-first.wav
+      FOXIDE_GAPLESS_SECOND: ${{ github.workspace }}/results/local/gapless-second.wav
+      FOXIDE_GAPLESS_CAPTURE: ${{ github.workspace }}/results/local/gapless-capture.wav
       FOXIDE_DVD_ROOT: ${{ github.workspace }}/results/local/dvd-root
       FOXIDE_DVD_VOB: ${{ github.workspace }}/results/local/test-title.vob
       FOXIDE_DVD_ISO: ${{ github.workspace }}/results/local/test-disc.iso
@@ -58,6 +61,8 @@ jobs:
       - name: Generate deterministic video with audio
         run: |
           mkdir -p results/local
+          ffmpeg -hide_banner -v error -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=2" -c:a pcm_s16le -y "$FOXIDE_GAPLESS_FIRST"
+          ffmpeg -hide_banner -v error -f lavfi -i "sine=frequency=880:sample_rate=44100:duration=2" -c:a pcm_s16le -y "$FOXIDE_GAPLESS_SECOND"
           ffmpeg -v error -f lavfi -i testsrc2=size=128x72:rate=30:duration=10 -f lavfi -i sine=frequency=440:duration=10 -metadata title="Foxide system media fixture" -metadata artist="Foxide CI" -metadata album="System media controls" -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$FOXIDE_CONTROL_FIXTURE"
           ffmpeg -v error -f lavfi -i "aevalsrc=0.6*sin(2*PI*(220*t+35*t*t)):s=44100:d=5" -c:a pcm_s16le "$FOXIDE_AUDIO_VISUALIZATION_FIXTURE"
           ffmpeg -v error -i "$FOXIDE_CONTROL_FIXTURE" -map 0 -c copy -metadata imdb_id="tt0903747" -metadata season="1" -metadata episode="2" "$FOXIDE_SYSTEM_MEDIA_FIXTURE"
@@ -75,6 +80,12 @@ jobs:
           title=Episode
           EOF
           ffmpeg -v error -f lavfi -i testsrc2=size=128x72:rate=15:duration=10 -f lavfi -i sine=frequency=440:duration=10 -f ffmetadata -i results/local/intro-chapters.ffmeta -map_metadata 2 -map_chapters 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$FOXIDE_INTRO_FIXTURE"
+      - name: Verify native playlist advances automatically between audio tracks
+        run: cargo test -p player-render --features system-media-integration --lib --locked native_playlist_advances_to_the_queued_audio_track -- --ignored --nocapture
+      - name: Verify native Previous and Next select adjacent audio tracks
+        run: cargo test -p player-render --features system-media-integration --lib --locked native_playlist_next_and_previous_select_adjacent_audio_tracks -- --ignored --nocapture
+      - name: Verify native PCM output has no gap at the audio track boundary
+        run: cargo test -p player-render --features system-media-integration --lib --locked native_playlist_pcm_capture_has_no_silence_at_track_boundary -- --ignored --nocapture
       - name: Generate a playable DVD video ISO
         env:
           VIDEO_FORMAT: NTSC
