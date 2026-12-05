@@ -16,7 +16,7 @@ pub use gpu::attach_with_thumbnails;
 #[cfg(all(feature = "desktop", windows))]
 pub use native::windows_runtime_missing;
 #[cfg(feature = "desktop")]
-pub use native::{AudioExportFormat, export_audio};
+pub use native::{AudioExportFormat, export_audio, export_audio_with_cancel};
 #[cfg(feature = "desktop")]
 pub use native::{Chapter, Engine, Snapshot, Track};
 #[cfg(feature = "desktop")]

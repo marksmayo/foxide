@@ -1742,7 +1742,11 @@ fn audio_export_format_for_action(action: &str) -> Option<AudioExportFormat> {
 #[derive(Clone)]
 struct AudioExportServices {
     choose_destination: Arc<dyn Fn(String, String) -> Option<PathBuf> + Send + Sync>,
-    export: Arc<dyn Fn(PathBuf, PathBuf, AudioExportFormat) -> Result<(), String> + Send + Sync>,
+    export: Arc<
+        dyn Fn(PathBuf, PathBuf, AudioExportFormat, Arc<AtomicBool>) -> Result<(), String>
+            + Send
+            + Sync,
+    >,
 }
 
 fn system_audio_export_services() -> AudioExportServices {
@@ -1762,8 +1766,8 @@ fn system_audio_export_services() -> AudioExportServices {
             )
             .map(|file| file.path().to_path_buf())
         }),
-        export: Arc::new(|source, destination, format| {
-            player_render::export_audio(&source, &destination, format)
+        export: Arc::new(|source, destination, format, cancel| {
+            player_render::export_audio_with_cancel(&source, &destination, format, &cancel)
         }),
     }
 }
@@ -1773,12 +1777,16 @@ fn begin_audio_export(
     state: &Rc<RefCell<UiState>>,
     format: AudioExportFormat,
     active: Arc<AtomicBool>,
+    encoding: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
     services: AudioExportServices,
 ) {
     if active.swap(true, Ordering::AcqRel) {
         ui.set_status("An audio export is already running".into());
         return;
     }
+    cancel.store(false, Ordering::Release);
+    encoding.store(false, Ordering::Release);
     let source = {
         let state = state.borrow();
         state
@@ -1803,29 +1811,40 @@ fn begin_audio_export(
         .unwrap_or("audio-export")
         .to_owned();
     let weak = ui.as_weak();
+    ui.set_audio_exporting(false);
     ui.set_status(format!("Choose a destination for the {extension} export…").into());
     std::thread::spawn(move || {
         let destination = (services.choose_destination)(name, extension.to_owned());
-        let result = match destination {
-            Some(destination) => {
-                let path = destination;
-                let progress_window = weak.clone();
-                let _ = progress_window.upgrade_in_event_loop(move |ui| {
-                    ui.set_status("Exporting audio…".into());
-                });
-                (services.export)(source, path.clone(), format).map(|()| {
-                    path.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned()
-                })
+        let result = if cancel.load(Ordering::Acquire) {
+            Err("Audio export cancelled".into())
+        } else {
+            match destination {
+                Some(destination) => {
+                    encoding.store(true, Ordering::Release);
+                    let path = destination;
+                    let progress_window = weak.clone();
+                    let _ = progress_window.upgrade_in_event_loop(move |ui| {
+                        ui.set_audio_exporting(true);
+                        ui.set_status("Exporting audio…".into());
+                    });
+                    (services.export)(source, path.clone(), format, cancel.clone()).map(|()| {
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                }
+                None => Err("Audio export cancelled".into()),
             }
-            None => Err("Audio export cancelled".into()),
         };
+        encoding.store(false, Ordering::Release);
         active.store(false, Ordering::Release);
-        let _ = weak.upgrade_in_event_loop(move |ui| match result {
-            Ok(name) => ui.set_status(format!("Audio export saved: {name}").into()),
-            Err(error) => ui.set_status(error.into()),
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_audio_exporting(false);
+            match result {
+                Ok(name) => ui.set_status(format!("Audio export saved: {name}").into()),
+                Err(error) => ui.set_status(error.into()),
+            }
         });
     });
 }
@@ -1926,6 +1945,8 @@ fn install_controls_with_services(
     let pip_mode = Rc::new(RefCell::new(picture_in_picture::PictureInPictureMode::Main));
     let pip_window = Rc::new(RefCell::new(None));
     let export_active = Arc::new(AtomicBool::new(false));
+    let export_encoding = Arc::new(AtomicBool::new(false));
+    let export_cancel = Arc::new(AtomicBool::new(false));
     let filter_state = state.clone();
     let filter_window = ui.as_weak();
     ui.on_filter_queue(move |query| {
@@ -1941,6 +1962,8 @@ fn install_controls_with_services(
         pip_mode,
         pip_slot,
         export_active,
+        export_encoding,
+        export_cancel,
         audio_export_services,
         intro_lookup_cancel,
         intro_lookup,
@@ -1953,6 +1976,8 @@ fn install_controls_with_services(
         pip_mode,
         pip_window.clone(),
         export_active,
+        export_encoding,
+        export_cancel,
         audio_export_services,
         intro_lookup_cancel,
         intro_lookup,
@@ -1971,8 +1996,17 @@ fn install_controls_with_services(
                 &controller,
                 format,
                 export_active.clone(),
+                export_encoding.clone(),
+                export_cancel.clone(),
                 audio_export_services.clone(),
             );
+            return;
+        }
+        if name == "cancel-audio-export" {
+            if export_encoding.load(Ordering::Acquire) {
+                export_cancel.store(true, Ordering::Release);
+                ui.set_status("Cancelling audio export…".into());
+            }
             return;
         }
         if let Some(navigation) = DiscNavigationAction::from_ui_action(name.as_str()) {

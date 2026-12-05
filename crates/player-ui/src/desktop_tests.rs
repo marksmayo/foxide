@@ -1691,15 +1691,29 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     let audio_destination = audio_scratch.join("saved.wav");
     std::fs::write(&audio_source, b"source media").unwrap();
     let selected_audio_destination = audio_destination.clone();
+    let export_entered = Arc::new(std::sync::Barrier::new(2));
+    let export_release = Arc::new(std::sync::Barrier::new(2));
+    let export_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let worker_entered = export_entered.clone();
+    let worker_release = export_release.clone();
+    let worker_calls = export_calls.clone();
     let audio_export_services = AudioExportServices {
         choose_destination: Arc::new(move |name, extension| {
             assert_eq!(name, "source");
             assert_eq!(extension, "wav");
             Some(selected_audio_destination.clone())
         }),
-        export: Arc::new(|source, destination, format| {
+        export: Arc::new(move |source, destination, format, cancel| {
             assert_eq!(format, AudioExportFormat::WavPcm16);
             assert_eq!(std::fs::read(source).unwrap(), b"source media");
+            if worker_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                worker_entered.wait();
+                worker_release.wait();
+                if !cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err("Export was not cancelled".into());
+                }
+                return Err("Audio export cancelled".into());
+            }
             std::fs::write(destination, b"encoded WAV").map_err(|error| error.to_string())
         }),
     };
@@ -2163,7 +2177,24 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     }
     ui.set_loaded(true);
     ui.invoke_action("export-audio-wav".into(), 0.0);
+    export_entered.wait();
+    ui.invoke_action("cancel-audio-export".into(), 0.0);
+    assert_eq!(ui.get_status(), "Cancelling audio export…");
+    export_release.wait();
 
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while ui.get_status() != "Audio export cancelled" && std::time::Instant::now() < deadline {
+        if let Ok(event) = event_receiver.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+    assert_eq!(ui.get_status(), "Audio export cancelled");
+    assert!(
+        !audio_destination.exists(),
+        "cancelled export must not publish output"
+    );
+
+    ui.invoke_action("export-audio-wav".into(), 0.0);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while ui.get_status() != "Audio export saved: saved.wav" && std::time::Instant::now() < deadline
     {
@@ -2174,6 +2205,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
 
     assert_eq!(ui.get_status(), "Audio export saved: saved.wav");
     assert_eq!(std::fs::read(&audio_destination).unwrap(), b"encoded WAV");
+    assert_eq!(export_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     std::fs::remove_dir_all(audio_scratch).unwrap();
 
     struct WebDavFixture;
