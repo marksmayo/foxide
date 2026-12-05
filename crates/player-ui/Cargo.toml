@@ -23,7 +23,10 @@ gilrs = { version = "=0.11.2", optional = true }
 
 [features]
 native-controls = ["desktop"]
-desktop = ["dep:player-services", "dep:player-settings", "dep:player-cast", "dep:slint", "dep:slint-build", "player-render/desktop", "dep:serde_json", "dep:rfd", "dep:futures-lite", "dep:clap", "dep:image", "dep:playwire", "dep:raw-window-handle", "dep:gilrs"]
+desktop = ["dep:player-services", "dep:player-settings", "dep:player-cast", "dep:slint", "dep:slint-build", "player-render/desktop", "dep:serde_json", "dep:rfd", "dep:futures-lite", "dep:clap", "dep:image", "dep:playwire", "dep:raw-window-handle", "dep:gilrs", "dep:zbus"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, optional = true }
 
 [build-dependencies]
 slint-build = { version = "=1.18.1", optional = true }

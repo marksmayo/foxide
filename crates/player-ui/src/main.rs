@@ -2640,6 +2640,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let retry_for_refresh = media_attach_retry.clone();
         let media_attach_error = Rc::new(RefCell::new(None::<String>));
         let error_for_refresh = media_attach_error.clone();
+        let media_session_monitor = Rc::new(RefCell::new(None::<system_media::SessionMonitor>));
+        let monitor_for_refresh = media_session_monitor.clone();
         let generation_for_refresh = preview_generation.clone();
         let intro_lookup_for_refresh = intro_lookup_cancel.clone();
         ui.on_native_snapshot_ready(move || {
@@ -2674,6 +2676,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             pip.set_video_frame(slint::Image::default());
                         }
                     }
+                    if monitor_for_refresh
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(system_media::SessionMonitor::session_lost)
+                    {
+                        session_for_refresh.borrow_mut().take();
+                        retry_for_refresh
+                            .borrow_mut()
+                            .retry_now(std::time::Instant::now());
+                        error_for_refresh.borrow_mut().take();
+                    }
                     if retry_for_refresh
                         .borrow_mut()
                         .due(std::time::Instant::now())
@@ -2684,6 +2697,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 match outcome {
                                     system_media::AttachOutcome::Attached(session) => {
                                         *session_for_refresh.borrow_mut() = Some(session);
+                                        if monitor_for_refresh.borrow().is_none() {
+                                            *monitor_for_refresh.borrow_mut() =
+                                                Some(system_media::SessionMonitor::start());
+                                        }
                                         error_for_refresh.borrow_mut().take();
                                     }
                                     system_media::AttachOutcome::RetryableNotReady => {}

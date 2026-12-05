@@ -141,3 +141,5 @@ jobs:
         run: cargo test -p player-ui --features native-controls --lib --locked desktop_menu_commands -- --ignored --nocapture
       - name: Verify Linux MPRIS metadata and transport through D-Bus
         run: dbus-run-session -- cargo test -p player-ui --features native-controls --bin foxide-desktop --locked mpris_session_publishes_metadata_and_routes_real_dbus_controls -- --ignored --nocapture
+      - name: Verify Linux MPRIS owner loss and recovery
+        run: dbus-run-session -- cargo test -p player-ui --features native-controls --bin foxide-desktop --locked mpris_session_monitor_recovers_after_the_registered_owner_disappears -- --ignored --nocapture
