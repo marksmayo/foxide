@@ -54,6 +54,22 @@ mod tests {
     use super::*;
     // Distinct top/bottom rows make an accidental extra flip observable.
     const SOURCE: [u32; 4] = [0xff0000ff, 0xffff00ff, 0x00ff00ff, 0x0000ffff];
+
+    fn displayed_rows(mut rows: [u32; 4], bottom_left: bool) -> [u32; 4] {
+        if bottom_left {
+            rows.reverse();
+        }
+        rows
+    }
+
+    #[test]
+    fn bottom_left_texture_origin_reverses_the_rows() {
+        let displayed = displayed_rows(SOURCE, true);
+        let mut expected = SOURCE;
+        expected.reverse();
+        assert_eq!(displayed, expected);
+    }
+
     struct MockTexture {
         rows: [u32; 4],
         blocked: bool,
@@ -98,10 +114,7 @@ mod tests {
             0
         );
         // Slint image.rs: TopLeft keeps texture rows; BottomLeft reverses them.
-        let mut displayed = texture.rows;
-        if TEXTURE_ORIGIN_BOTTOM_LEFT {
-            displayed.reverse();
-        }
+        let displayed = displayed_rows(texture.rows, TEXTURE_ORIGIN_BOTTOM_LEFT);
         assert_eq!(displayed, SOURCE, "libmpv/Slint handoff inverted the video");
         assert!(
             !texture.blocked,
