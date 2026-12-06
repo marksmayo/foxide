@@ -2541,8 +2541,10 @@ mod snapshot_allocation_tests {
             .expect("PulseAudio monitor reader thread must finish");
         assert_eq!(pcm.len() % 2, 0, "PCM16 capture must contain whole samples");
         let samples = pcm
-            .chunks_exact(2)
-            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|sample| i16::from_le_bytes(*sample))
             .collect::<Vec<_>>();
         let active_span_ms = assert_pcm_wav_has_gapless_boundary(
             &test_pcm_wav(&samples),
@@ -2656,6 +2658,7 @@ mod snapshot_allocation_tests {
         }
 
         let mut format = None;
+        let mut extensible_subtype = None;
         let mut channels = None;
         let mut sample_rate = None;
         let mut bits_per_sample = None;
@@ -2672,9 +2675,17 @@ mod snapshot_allocation_tests {
                 .ok_or_else(|| "capture chunk extends beyond the file".to_owned())?;
             match name {
                 b"fmt " if length >= 16 => {
-                    format = Some(u16::from_le_bytes(
-                        bytes[start..start + 2].try_into().unwrap(),
-                    ));
+                    let format_code =
+                        u16::from_le_bytes(bytes[start..start + 2].try_into().unwrap());
+                    format = Some(format_code);
+                    if format_code == 0xfffe {
+                        if length < 40 {
+                            return Err("extensible capture format chunk is incomplete".into());
+                        }
+                        extensible_subtype = Some(u32::from_le_bytes(
+                            bytes[start + 24..start + 28].try_into().unwrap(),
+                        ));
+                    }
                     channels = Some(u16::from_le_bytes(
                         bytes[start + 2..start + 4].try_into().unwrap(),
                     ));
@@ -2700,7 +2711,8 @@ mod snapshot_allocation_tests {
         let sample_rate = sample_rate.ok_or_else(|| "capture has no sample rate".to_owned())?;
         let bits_per_sample =
             bits_per_sample.ok_or_else(|| "capture has no sample depth".to_owned())?;
-        if (format, channels, sample_rate, bits_per_sample) != (1, 1, 44_100, 16) {
+        let is_pcm = format == 1 || (format == 0xfffe && extensible_subtype == Some(1));
+        if !is_pcm || channels != 1 || sample_rate != 44_100 || bits_per_sample != 16 {
             return Err(format!(
                 "expected mono 44.1 kHz PCM16, got format={format}, channels={channels}, rate={sample_rate}, bits={bits_per_sample}"
             ));
@@ -2711,8 +2723,10 @@ mod snapshot_allocation_tests {
             return Err("capture contains a partial PCM16 sample".into());
         }
         let samples = data
-            .chunks_exact(2)
-            .map(|sample| i32::from(i16::from_le_bytes([sample[0], sample[1]])))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|sample| i32::from(i16::from_le_bytes(*sample)))
             .collect::<Vec<_>>();
         let window = sample_rate as usize / 10;
         if samples.len() < window {
@@ -2782,8 +2796,10 @@ mod snapshot_allocation_tests {
         let data = data.expect("WAV capture must contain audio samples");
         assert_eq!(data.len() % 2, 0, "PCM16 must contain whole samples");
         let samples = data
-            .chunks_exact(2)
-            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]) as i32)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|sample| i16::from_le_bytes(*sample) as i32)
             .collect::<Vec<_>>();
         let window = sample_rate as usize / 200;
         assert!(
@@ -2888,9 +2904,27 @@ mod snapshot_allocation_tests {
             .collect::<Vec<_>>();
         let frequency = decoded_pcm_capture_frequency(&test_pcm_wav(&tone)).unwrap();
         assert!((420.0..=460.0).contains(&frequency));
+        let frequency = decoded_pcm_capture_frequency(&test_pcm_extensible_wav(&tone)).unwrap();
+        assert!((420.0..=460.0).contains(&frequency));
 
         let silence = vec![0_i16; 4_410];
         assert!(decoded_pcm_capture_frequency(&test_pcm_wav(&silence)).is_err());
+    }
+
+    #[cfg(feature = "system-media-integration")]
+    fn test_pcm_extensible_wav(samples: &[i16]) -> Vec<u8> {
+        let mut wav = test_pcm_wav(samples);
+        let data = wav.split_off(36);
+        wav[16..20].copy_from_slice(&40_u32.to_le_bytes());
+        wav[20..22].copy_from_slice(&0xfffe_u16.to_le_bytes());
+        wav.extend_from_slice(&22_u16.to_le_bytes());
+        wav.extend_from_slice(&16_u16.to_le_bytes());
+        wav.extend_from_slice(&4_u32.to_le_bytes());
+        wav.extend_from_slice(&[1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+        wav.extend_from_slice(&data);
+        let riff_size = (wav.len() - 8) as u32;
+        wav[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        wav
     }
 
     #[test]
