@@ -2878,6 +2878,31 @@ mod snapshot_allocation_tests {
             !failure.command_error.is_empty(),
             "Native command failure should be available for diagnostics"
         );
+        let decoded_fixture = std::env::var("FOXIDE_GAPLESS_FIRST")
+            .expect("native-controls workflow must provide a decoded playback fixture");
+        engine
+            .command(vec![
+                "loadfile".into(),
+                decoded_fixture.clone(),
+                "replace".into(),
+            ])
+            .unwrap();
+        let snapshot = wait_for_media_path(
+            &engine,
+            &decoded_fixture,
+            "resuming decoded playback after disabling passthrough",
+        );
+        assert_eq!(snapshot.audio_spdif, "no");
+        assert_eq!(snapshot.audio_exclusive, "no");
+        assert!(snapshot.command_error.is_empty());
+        assert!(snapshot.duration.is_finite() && snapshot.duration > 0.0);
+        assert!(
+            snapshot
+                .tracks
+                .iter()
+                .any(|track| track.kind == "audio" && track.selected),
+            "decoded playback must expose a selected audio track after passthrough is disabled"
+        );
         engine.command(vec!["stop".into()]).unwrap();
     }
 }
