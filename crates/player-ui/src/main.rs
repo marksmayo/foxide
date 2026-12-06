@@ -584,6 +584,33 @@ fn sync_audio_passthrough_from_snapshot(
     }
 }
 
+fn sync_playlist_position_from_snapshot(
+    ui: &PlayerWindow,
+    state: &Rc<RefCell<UiState>>,
+    snapshot: &Snapshot,
+) {
+    if !snapshot.loaded {
+        return;
+    }
+    let mut state = state.borrow_mut();
+    let index = snapshot.playlist_position;
+    if state.selected == index {
+        return;
+    }
+    let Some(path) = state.playlist.get(index) else {
+        return;
+    };
+    let expected = player_core::external_path(path.clone())
+        .to_string_lossy()
+        .into_owned();
+    if expected != snapshot.path && expected != snapshot.requested_path.as_ref() {
+        return;
+    }
+    if state.sync_playlist_position(index) {
+        ui.set_selected_row(index as i32);
+    }
+}
+
 fn open_disc_dialog(weak: slint::Weak<PlayerWindow>, kind: DiscKind) {
     std::thread::spawn(move || {
         let title = match kind {
@@ -652,6 +679,7 @@ fn refresh_inner(
     if snapshot == previous {
         return;
     }
+    sync_playlist_position_from_snapshot(ui, state, snapshot);
     let media_changed = intro_lookup_cancel
         .map(|slot| cancel_intro_lookup_if_context_invalidated(snapshot, previous, slot))
         .unwrap_or_else(|| {

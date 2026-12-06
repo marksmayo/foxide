@@ -531,6 +531,7 @@ pub struct Snapshot {
     pub paused: bool,
     pub position: f64,
     pub duration: f64,
+    pub playlist_position: usize,
     pub chapter_index: usize,
     pub chapters: Arc<[Chapter]>,
     pub speed: f64,
@@ -1617,6 +1618,7 @@ impl Engine {
                         paused: client.get(c"pause") == "yes",
                         position: client.number(c"time-pos"),
                         duration: client.number(c"duration"),
+                        playlist_position: client.number(c"playlist-pos").max(0.0) as usize,
                         chapter_index: client.number(c"chapter").max(0.0) as usize,
                         chapters: chapters.clone(),
                         speed: client.number(c"speed"),
@@ -2339,10 +2341,14 @@ mod snapshot_allocation_tests {
         engine
             .command(vec!["loadfile".into(), second.clone(), "append".into()])
             .unwrap();
-        wait_for_media_path(
+        let snapshot = wait_for_media_path(
             &engine,
             &second_path,
             "automatically advancing to the queued audio track",
+        );
+        assert_eq!(
+            snapshot.playlist_position, 1,
+            "the native snapshot must report the automatically selected queue item"
         );
         engine.command(vec!["stop".into()]).unwrap();
     }

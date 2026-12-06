@@ -1472,7 +1472,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     let preview_generation = Cell::new(0);
     state
         .borrow_mut()
-        .dispatch(Action::Open(vec!["movie.mkv".into()]));
+        .dispatch(Action::Open(vec!["movie.mkv".into(), "next.mkv".into()]));
     let mut previous = Snapshot::default();
     let mut snapshot = Snapshot {
         loaded: true,
@@ -1480,6 +1480,7 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
         title: "Movie".into(),
         position: 65.1,
         duration: 125.0,
+        playlist_position: 0,
         speed: 1.0,
         volume: 75.0,
         hwdec: String::new(),
@@ -1495,6 +1496,28 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
     assert_eq!(preview_generation.get(), 1);
     assert!(ui.get_loaded());
+    assert_eq!(ui.get_selected_row(), 0);
+    snapshot.playlist_position = 1;
+    snapshot.position = 65.2;
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert_eq!(state.borrow().selected, 0);
+    assert_eq!(ui.get_selected_row(), 0);
+    snapshot.path = "next.mkv".into();
+    snapshot.title = "Next movie".into();
+    snapshot.playlist_position = 1;
+    snapshot.position = 0.1;
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert_eq!(state.borrow().selected, 1);
+    assert_eq!(ui.get_selected_row(), 1);
+    assert_eq!(ui.get_media_title(), "Next movie");
+    assert!(ui.get_loaded());
+    snapshot.path = "movie.mkv".into();
+    snapshot.title = "Movie".into();
+    snapshot.playlist_position = 0;
+    snapshot.position = 65.1;
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert_eq!(state.borrow().selected, 0);
+    assert_eq!(ui.get_selected_row(), 0);
     assert_eq!(ui.get_media_title(), "Movie");
     assert_eq!(ui.get_time_label(), "01:05");
     assert_eq!(ui.get_duration_label(), "02:05");
@@ -1599,11 +1622,11 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
     assert!(ui.get_has_video());
     update_queue(&ui, &state.borrow());
-    assert_eq!(ui.get_queue().row_count(), 1);
+    assert_eq!(ui.get_queue().row_count(), 2);
     ui.set_queue_filter("missing".into());
     update_queue(&ui, &state.borrow());
     assert_eq!(ui.get_queue().row_count(), 0);
-    assert_eq!(ui.get_queue_count(), 1);
+    assert_eq!(ui.get_queue_count(), 2);
     ui.set_queue_filter("movie".into());
     update_queue(&ui, &state.borrow());
     assert_eq!(ui.get_queue().row_data(0).unwrap().source_index, 0);
