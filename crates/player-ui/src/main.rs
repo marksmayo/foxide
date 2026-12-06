@@ -859,14 +859,16 @@ fn audio_visualization_source_changed(previous: &Snapshot, current: &Snapshot) -
             .filter(|id| *id > 0)
     }
 
-    let video_track_selected = current
-        .tracks
-        .iter()
-        .any(|track| track.kind == "video" && track.selected);
+    fn video_track_selected(snapshot: &Snapshot) -> bool {
+        snapshot
+            .tracks
+            .iter()
+            .any(|track| track.kind == "video" && track.selected)
+    }
 
     previous.path != current.path
         || selected_audio_track_id(previous) != selected_audio_track_id(current)
-        || video_track_selected
+        || video_track_selected(previous) != video_track_selected(current)
 }
 
 fn default_preferences_path() -> Option<PathBuf> {
