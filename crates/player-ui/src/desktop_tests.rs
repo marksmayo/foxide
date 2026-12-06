@@ -1518,6 +1518,25 @@ fn software_desktop_ui_covers_diagnostics_controls_and_audio_export() {
     refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
     assert_eq!(state.borrow().selected, 0);
     assert_eq!(ui.get_selected_row(), 0);
+    assert_eq!(
+        state.borrow_mut().dispatch(Action::Next),
+        [Effect::PlayPlaylistIndex(1)]
+    );
+    ui.set_selected_row(1);
+    snapshot.playlist_position = 0;
+    snapshot.position = 65.3;
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert_eq!(state.borrow().selected, 1);
+    assert_eq!(ui.get_selected_row(), 1);
+    snapshot.path = "next.mkv".into();
+    snapshot.title = "Next movie".into();
+    snapshot.playlist_position = 1;
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    snapshot.path = "movie.mkv".into();
+    snapshot.title = "Movie".into();
+    snapshot.playlist_position = 0;
+    refresh(&ui, &state, &preview_generation, &snapshot, &mut previous);
+    assert_eq!(state.borrow().selected, 0);
     assert_eq!(ui.get_media_title(), "Movie");
     assert_eq!(ui.get_time_label(), "01:05");
     assert_eq!(ui.get_duration_label(), "02:05");

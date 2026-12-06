@@ -588,6 +588,7 @@ fn sync_playlist_position_from_snapshot(
     ui: &PlayerWindow,
     state: &Rc<RefCell<UiState>>,
     snapshot: &Snapshot,
+    previous: &Snapshot,
 ) {
     if !snapshot.loaded {
         return;
@@ -597,13 +598,25 @@ fn sync_playlist_position_from_snapshot(
     if state.selected == index {
         return;
     }
+    let media_path_changed = snapshot.path != previous.path;
+    if state.selected != previous.playlist_position && !media_path_changed {
+        return;
+    }
     let Some(path) = state.playlist.get(index) else {
         return;
     };
     let expected = player_core::external_path(path.clone())
         .to_string_lossy()
         .into_owned();
-    if expected != snapshot.path && expected != snapshot.requested_path.as_ref() {
+    let snapshot_path_matches_queue = state.playlist.iter().any(|path| {
+        player_core::external_path(path.clone())
+            .to_string_lossy()
+            .as_ref()
+            == snapshot.path
+    });
+    if expected != snapshot.path
+        && (snapshot_path_matches_queue || expected != snapshot.requested_path.as_ref())
+    {
         return;
     }
     if state.sync_playlist_position(index) {
@@ -679,7 +692,7 @@ fn refresh_inner(
     if snapshot == previous {
         return;
     }
-    sync_playlist_position_from_snapshot(ui, state, snapshot);
+    sync_playlist_position_from_snapshot(ui, state, snapshot, previous);
     let media_changed = intro_lookup_cancel
         .map(|slot| cancel_intro_lookup_if_context_invalidated(snapshot, previous, slot))
         .unwrap_or_else(|| {
