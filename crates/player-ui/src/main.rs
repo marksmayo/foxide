@@ -815,9 +815,24 @@ fn refresh_audio_visualization(
     engine: &Engine,
     snapshot: &Snapshot,
 ) {
-    if !state.borrow().audio_visualization || !snapshot.loaded {
+    let Some(command) =
+        audio_visualization_command_for_snapshot(state.borrow().audio_visualization, snapshot)
+    else {
         return;
+    };
+    if let Err(error) = engine.command(command) {
+        ui.set_status(error.into());
     }
+}
+
+fn audio_visualization_command_for_snapshot(
+    enabled: bool,
+    snapshot: &Snapshot,
+) -> Option<Vec<String>> {
+    if !enabled || !snapshot.loaded {
+        return None;
+    }
+
     let video_selected = snapshot
         .tracks
         .iter()
@@ -828,25 +843,14 @@ fn refresh_audio_visualization(
         .find(|track| track.kind == "audio" && track.selected)
         .map(|track| track.id)
         .filter(|id| *id > 0);
-    if video_selected || audio_track_id.is_none() {
-        let effects = state.borrow_mut().dispatch(Action::SetAudioVisualization {
-            enabled: false,
-            audio_track_id: 0,
-        });
-        for effect in effects {
-            if let Effect::Engine(command) = effect
-                && let Err(error) = engine.command(command)
-            {
-                ui.set_status(error.into());
-            }
-        }
-        ui.set_audio_visualization(false);
-        return;
-    }
-    let filter = player_ui::audio_visualization_filter(audio_track_id.unwrap());
-    if let Err(error) = engine.command(vec!["set".into(), "lavfi-complex".into(), filter]) {
-        ui.set_status(error.into());
-    }
+    let filter = if video_selected {
+        String::new()
+    } else if let Some(audio_track_id) = audio_track_id {
+        player_ui::audio_visualization_filter(audio_track_id)
+    } else {
+        String::new()
+    };
+    Some(vec!["set".into(), "lavfi-complex".into(), filter])
 }
 
 fn audio_visualization_source_changed(previous: &Snapshot, current: &Snapshot) -> bool {
