@@ -548,6 +548,14 @@ pub struct Snapshot {
     pub error: String,
 }
 
+fn playlist_position_from_native(position: f64) -> usize {
+    if position.is_finite() && position >= 0.0 {
+        position as usize
+    } else {
+        0
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioExportFormat {
     WavPcm16,
@@ -1618,7 +1626,9 @@ impl Engine {
                         paused: client.get(c"pause") == "yes",
                         position: client.number(c"time-pos"),
                         duration: client.number(c"duration"),
-                        playlist_position: client.number(c"playlist-pos").max(0.0) as usize,
+                        playlist_position: playlist_position_from_native(
+                            client.number(c"playlist-pos"),
+                        ),
                         chapter_index: client.number(c"chapter").max(0.0) as usize,
                         chapters: chapters.clone(),
                         speed: client.number(c"speed"),
@@ -2351,6 +2361,15 @@ mod snapshot_allocation_tests {
             "the native snapshot must report the automatically selected queue item"
         );
         engine.command(vec!["stop".into()]).unwrap();
+    }
+
+    #[test]
+    fn playlist_position_snapshot_rejects_negative_and_non_finite_native_values() {
+        assert_eq!(super::playlist_position_from_native(0.0), 0);
+        assert_eq!(super::playlist_position_from_native(1.0), 1);
+        assert_eq!(super::playlist_position_from_native(-1.0), 0);
+        assert_eq!(super::playlist_position_from_native(f64::NAN), 0);
+        assert_eq!(super::playlist_position_from_native(f64::INFINITY), 0);
     }
 
     #[test]
