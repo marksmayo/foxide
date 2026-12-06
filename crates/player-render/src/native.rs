@@ -2682,9 +2682,10 @@ mod snapshot_allocation_tests {
                         if length < 40 {
                             return Err("extensible capture format chunk is incomplete".into());
                         }
-                        extensible_subtype = Some(u32::from_le_bytes(
-                            bytes[start + 24..start + 28].try_into().unwrap(),
-                        ));
+                        extensible_subtype =
+                            Some(bytes[start + 24..start + 40].try_into().expect(
+                                "validated extensible format chunk contains a subtype GUID",
+                            ));
                     }
                     channels = Some(u16::from_le_bytes(
                         bytes[start + 2..start + 4].try_into().unwrap(),
@@ -2711,7 +2712,10 @@ mod snapshot_allocation_tests {
         let sample_rate = sample_rate.ok_or_else(|| "capture has no sample rate".to_owned())?;
         let bits_per_sample =
             bits_per_sample.ok_or_else(|| "capture has no sample depth".to_owned())?;
-        let is_pcm = format == 1 || (format == 0xfffe && extensible_subtype == Some(1));
+        const PCM_SUBTYPE_GUID: [u8; 16] =
+            [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
+        let is_pcm =
+            format == 1 || (format == 0xfffe && extensible_subtype == Some(PCM_SUBTYPE_GUID));
         if !is_pcm || channels != 1 || sample_rate != 44_100 || bits_per_sample != 16 {
             return Err(format!(
                 "expected mono 44.1 kHz PCM16, got format={format}, channels={channels}, rate={sample_rate}, bits={bits_per_sample}"
@@ -2906,6 +2910,10 @@ mod snapshot_allocation_tests {
         assert!((420.0..=460.0).contains(&frequency));
         let frequency = decoded_pcm_capture_frequency(&test_pcm_extensible_wav(&tone)).unwrap();
         assert!((420.0..=460.0).contains(&frequency));
+
+        let mut unsupported_extensible = test_pcm_extensible_wav(&tone);
+        unsupported_extensible[59] ^= 1;
+        assert!(decoded_pcm_capture_frequency(&unsupported_extensible).is_err());
 
         let silence = vec![0_i16; 4_410];
         assert!(decoded_pcm_capture_frequency(&test_pcm_wav(&silence)).is_err());
