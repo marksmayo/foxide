@@ -2566,8 +2566,10 @@ mod snapshot_allocation_tests {
             .expect("PulseAudio monitor reader thread must finish");
         assert_eq!(pcm.len() % 2, 0, "PCM16 capture must contain whole samples");
         let samples = pcm
-            .chunks_exact(2)
-            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|sample| i16::from_le_bytes(*sample))
             .collect::<Vec<_>>();
         let active_span_ms = assert_pcm_wav_has_gapless_boundary(
             &test_pcm_wav(&samples),
@@ -2675,6 +2677,107 @@ mod snapshot_allocation_tests {
     }
 
     #[cfg(feature = "system-media-integration")]
+    fn decoded_pcm_capture_frequency(bytes: &[u8]) -> Result<f64, String> {
+        if !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WAVE") {
+            return Err("capture is not a RIFF/WAVE file".into());
+        }
+
+        let mut format = None;
+        let mut extensible_subtype = None;
+        let mut channels = None;
+        let mut sample_rate = None;
+        let mut bits_per_sample = None;
+        let mut data = None;
+        let mut offset = 12_usize;
+        while let Some(header_end) = offset.checked_add(8).filter(|end| *end <= bytes.len()) {
+            let name = &bytes[offset..offset + 4];
+            let length =
+                u32::from_le_bytes(bytes[offset + 4..header_end].try_into().unwrap()) as usize;
+            let start = header_end;
+            let end = start
+                .checked_add(length)
+                .filter(|end| *end <= bytes.len())
+                .ok_or_else(|| "capture chunk extends beyond the file".to_owned())?;
+            match name {
+                b"fmt " if length >= 16 => {
+                    let format_code =
+                        u16::from_le_bytes(bytes[start..start + 2].try_into().unwrap());
+                    format = Some(format_code);
+                    if format_code == 0xfffe {
+                        if length < 40 {
+                            return Err("extensible capture format chunk is incomplete".into());
+                        }
+                        extensible_subtype =
+                            Some(bytes[start + 24..start + 40].try_into().expect(
+                                "validated extensible format chunk contains a subtype GUID",
+                            ));
+                    }
+                    channels = Some(u16::from_le_bytes(
+                        bytes[start + 2..start + 4].try_into().unwrap(),
+                    ));
+                    sample_rate = Some(u32::from_le_bytes(
+                        bytes[start + 4..start + 8].try_into().unwrap(),
+                    ));
+                    bits_per_sample = Some(u16::from_le_bytes(
+                        bytes[start + 14..start + 16].try_into().unwrap(),
+                    ));
+                }
+                b"fmt " => return Err("capture format chunk is incomplete".into()),
+                b"data" => {
+                    data = Some(&bytes[start..end]);
+                    break;
+                }
+                _ => {}
+            }
+            offset = end + (length & 1);
+        }
+
+        let format = format.ok_or_else(|| "capture has no PCM format chunk".to_owned())?;
+        let channels = channels.ok_or_else(|| "capture has no channel count".to_owned())?;
+        let sample_rate = sample_rate.ok_or_else(|| "capture has no sample rate".to_owned())?;
+        let bits_per_sample =
+            bits_per_sample.ok_or_else(|| "capture has no sample depth".to_owned())?;
+        const PCM_SUBTYPE_GUID: [u8; 16] =
+            [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
+        let is_pcm =
+            format == 1 || (format == 0xfffe && extensible_subtype == Some(PCM_SUBTYPE_GUID));
+        if !is_pcm || channels != 1 || sample_rate != 44_100 || bits_per_sample != 16 {
+            return Err(format!(
+                "expected mono 44.1 kHz PCM16, got format={format}, channels={channels}, rate={sample_rate}, bits={bits_per_sample}"
+            ));
+        }
+
+        let data = data.ok_or_else(|| "capture has no audio data".to_owned())?;
+        if data.len() % 2 != 0 {
+            return Err("capture contains a partial PCM16 sample".into());
+        }
+        let samples = data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|sample| i32::from(i16::from_le_bytes(*sample)))
+            .collect::<Vec<_>>();
+        let window = sample_rate as usize / 10;
+        if samples.len() < window {
+            return Err("capture is shorter than the 100 ms tone check".into());
+        }
+
+        for start in (0..=samples.len() - window).step_by(window / 10) {
+            let segment = &samples[start..start + window];
+            let rms = (segment
+                .iter()
+                .map(|sample| i64::from(*sample).pow(2))
+                .sum::<i64>() as f64
+                / window as f64)
+                .sqrt();
+            if rms >= 1_500.0 {
+                return Ok(positive_zero_crossing_frequency(segment, sample_rate));
+            }
+        }
+        Err("capture contains no audible-level decoded samples".into())
+    }
+
+    #[cfg(feature = "system-media-integration")]
     fn assert_pcm_wav_has_gapless_boundary(bytes: &[u8], capture_kind: &str) -> u64 {
         assert!(
             bytes.starts_with(b"RIFF"),
@@ -2722,8 +2825,10 @@ mod snapshot_allocation_tests {
         let data = data.expect("WAV capture must contain audio samples");
         assert_eq!(data.len() % 2, 0, "PCM16 must contain whole samples");
         let samples = data
-            .chunks_exact(2)
-            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]) as i32)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|sample| i16::from_le_bytes(*sample) as i32)
             .collect::<Vec<_>>();
         let window = sample_rate as usize / 200;
         assert!(
@@ -2816,17 +2921,59 @@ mod snapshot_allocation_tests {
     }
 
     #[test]
-    #[ignore = "Native passthrough snapshot acceptance; requires libmpv"]
+    #[cfg(feature = "system-media-integration")]
+    fn decoded_pcm_capture_requires_the_expected_fixture_tone() {
+        let tone = (0..4_410)
+            .map(|sample| {
+                (i16::MAX as f64
+                    * 0.5
+                    * (std::f64::consts::TAU * 440.0 * sample as f64 / 44_100.0).sin())
+                    as i16
+            })
+            .collect::<Vec<_>>();
+        let frequency = decoded_pcm_capture_frequency(&test_pcm_wav(&tone)).unwrap();
+        assert!((420.0..=460.0).contains(&frequency));
+        let frequency = decoded_pcm_capture_frequency(&test_pcm_extensible_wav(&tone)).unwrap();
+        assert!((420.0..=460.0).contains(&frequency));
+
+        let mut unsupported_extensible = test_pcm_extensible_wav(&tone);
+        unsupported_extensible[59] ^= 1;
+        assert!(decoded_pcm_capture_frequency(&unsupported_extensible).is_err());
+
+        let silence = vec![0_i16; 4_410];
+        assert!(decoded_pcm_capture_frequency(&test_pcm_wav(&silence)).is_err());
+    }
+
+    #[cfg(feature = "system-media-integration")]
+    fn test_pcm_extensible_wav(samples: &[i16]) -> Vec<u8> {
+        let mut wav = test_pcm_wav(samples);
+        let data = wav.split_off(36);
+        wav[16..20].copy_from_slice(&40_u32.to_le_bytes());
+        wav[20..22].copy_from_slice(&0xfffe_u16.to_le_bytes());
+        wav.extend_from_slice(&22_u16.to_le_bytes());
+        wav.extend_from_slice(&16_u16.to_le_bytes());
+        wav.extend_from_slice(&4_u32.to_le_bytes());
+        wav.extend_from_slice(&[1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+        wav.extend_from_slice(&data);
+        let riff_size = (wav.len() - 8) as u32;
+        wav[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        wav
+    }
+
+    #[test]
+    #[ignore = "Native passthrough and decoded output acceptance; requires generated fixture and libmpv"]
     #[cfg(feature = "system-media-integration")]
     fn native_snapshot_tracks_audio_passthrough_settings() {
         use std::time::Instant;
 
         const CODECS: &str = "ac3,eac3,dts,dts-hd,truehd";
-        let engine = Engine::new().expect("libmpv must be available");
+        let capture = std::env::var("FOXIDE_GAPLESS_CAPTURE")
+            .expect("native-controls workflow must provide a PCM capture path");
+        let engine = Engine::new_audio_capture(std::path::Path::new(&capture))
+            .expect("libmpv must initialize decoded PCM capture");
         engine.ready.store(true, Ordering::Release);
         for (name, value) in [
             ("vo", "null"),
-            ("ao", "null"),
             ("audio-spdif", CODECS),
             ("audio-exclusive", "yes"),
         ] {
@@ -2903,7 +3050,56 @@ mod snapshot_allocation_tests {
             !failure.command_error.is_empty(),
             "Native command failure should be available for diagnostics"
         );
+        let decoded_fixture = std::env::var("FOXIDE_GAPLESS_FIRST")
+            .expect("native-controls workflow must provide a decoded playback fixture");
+        engine
+            .command(vec![
+                "loadfile".into(),
+                decoded_fixture.clone(),
+                "replace".into(),
+            ])
+            .unwrap();
+        let snapshot = wait_for_media_path(
+            &engine,
+            &decoded_fixture,
+            "resuming decoded playback after disabling passthrough",
+        );
+        assert_eq!(snapshot.audio_spdif, "no");
+        assert_eq!(snapshot.audio_exclusive, "no");
+        assert!(snapshot.command_error.is_empty());
+        assert!(snapshot.duration.is_finite() && snapshot.duration > 0.0);
+        assert!(
+            snapshot
+                .tracks
+                .iter()
+                .any(|track| track.kind == "audio" && track.selected),
+            "decoded playback must expose a selected audio track after passthrough is disabled"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut playing = snapshot;
+        while playing.position < 0.25 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+            playing = engine.snapshot().unwrap_or_default();
+            assert!(
+                playing.error.is_empty(),
+                "decoded playback failed while capturing output: {}",
+                playing.error
+            );
+        }
+        assert!(
+            playing.position >= 0.25,
+            "decoded playback did not advance after passthrough was disabled"
+        );
         engine.command(vec!["stop".into()]).unwrap();
+        drop(engine);
+        thread::sleep(Duration::from_millis(250));
+        let bytes = std::fs::read(capture).expect("libmpv should write decoded PCM output");
+        let frequency = decoded_pcm_capture_frequency(&bytes)
+            .expect("disabling passthrough should produce audible-level decoded samples");
+        assert!(
+            (420.0..=460.0).contains(&frequency),
+            "decoded playback should contain the 440 Hz workflow fixture; measured {frequency:.1} Hz"
+        );
     }
 }
 
