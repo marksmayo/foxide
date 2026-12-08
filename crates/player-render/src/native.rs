@@ -531,6 +531,7 @@ pub struct Snapshot {
     pub paused: bool,
     pub position: f64,
     pub duration: f64,
+    pub playlist_position: usize,
     pub chapter_index: usize,
     pub chapters: Arc<[Chapter]>,
     pub speed: f64,
@@ -545,6 +546,14 @@ pub struct Snapshot {
     /// A rejected control; playback remains available. Cleared by the next successful command.
     pub command_error: String,
     pub error: String,
+}
+
+fn playlist_position_from_native(position: f64) -> usize {
+    if position.is_finite() && position >= 0.0 {
+        position as usize
+    } else {
+        0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1617,6 +1626,9 @@ impl Engine {
                         paused: client.get(c"pause") == "yes",
                         position: client.number(c"time-pos"),
                         duration: client.number(c"duration"),
+                        playlist_position: playlist_position_from_native(
+                            client.number(c"playlist-pos"),
+                        ),
                         chapter_index: client.number(c"chapter").max(0.0) as usize,
                         chapters: chapters.clone(),
                         speed: client.number(c"speed"),
@@ -2339,12 +2351,25 @@ mod snapshot_allocation_tests {
         engine
             .command(vec!["loadfile".into(), second.clone(), "append".into()])
             .unwrap();
-        wait_for_media_path(
+        let snapshot = wait_for_media_path(
             &engine,
             &second_path,
             "automatically advancing to the queued audio track",
         );
+        assert_eq!(
+            snapshot.playlist_position, 1,
+            "the native snapshot must report the automatically selected queue item"
+        );
         engine.command(vec!["stop".into()]).unwrap();
+    }
+
+    #[test]
+    fn playlist_position_snapshot_rejects_negative_and_non_finite_native_values() {
+        assert_eq!(super::playlist_position_from_native(0.0), 0);
+        assert_eq!(super::playlist_position_from_native(1.0), 1);
+        assert_eq!(super::playlist_position_from_native(-1.0), 0);
+        assert_eq!(super::playlist_position_from_native(f64::NAN), 0);
+        assert_eq!(super::playlist_position_from_native(f64::INFINITY), 0);
     }
 
     #[test]
