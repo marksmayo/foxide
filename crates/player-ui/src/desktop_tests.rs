@@ -118,6 +118,63 @@ fn selected_video_track_changes_refresh_the_audio_visualization() {
         &current,
         &video_selected
     ));
+    assert!(audio_visualization_source_changed(
+        &video_selected,
+        &current
+    ));
+}
+
+#[test]
+fn audio_visualization_is_restored_after_video_playback() {
+    let audio_only = Snapshot {
+        path: "music.m4a".into(),
+        tracks: vec![player_render::Track {
+            id: 4,
+            label: "Audio".into(),
+            kind: "audio".into(),
+            selected: true,
+        }]
+        .into(),
+        loaded: true,
+        ..Snapshot::default()
+    };
+    let video = Snapshot {
+        tracks: vec![
+            audio_only.tracks[0].clone(),
+            player_render::Track {
+                id: 5,
+                label: "Video".into(),
+                kind: "video".into(),
+                selected: true,
+            },
+        ]
+        .into(),
+        ..audio_only.clone()
+    };
+    let state = UiState {
+        audio_visualization: true,
+        ..UiState::default()
+    };
+
+    let set_filter = vec![
+        "set".into(),
+        "lavfi-complex".into(),
+        player_ui::audio_visualization_filter(4),
+    ];
+    let clear_filter = vec!["set".into(), "lavfi-complex".into(), String::new()];
+    assert_eq!(
+        audio_visualization_command_for_snapshot(state.audio_visualization, &audio_only),
+        Some(set_filter.clone())
+    );
+    assert_eq!(
+        audio_visualization_command_for_snapshot(state.audio_visualization, &video),
+        Some(clear_filter)
+    );
+    assert_eq!(
+        audio_visualization_command_for_snapshot(state.audio_visualization, &audio_only),
+        Some(set_filter)
+    );
+    assert!(state.audio_visualization);
 }
 
 #[test]
